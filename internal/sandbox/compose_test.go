@@ -32,7 +32,7 @@ var fullIn = Inputs{
 		{Name: "db", Image: "hac-mcp-hac-app-12345678-db:aaaaaaaaaaaa", Workspace: "ro", Command: true},
 		{Name: "github", Image: "hac-mcp-hac-app-12345678-github:bbbbbbbbbbbb", Secrets: []string{"GITHUB_TOKEN"}},
 	},
-	Mounts:  []string{".claude", ".hac", "harness", "harness.lock", "harness.yaml", "sub/AGENTS.md"},
+	Mounts: []string{".claude", ".hac", "harness", "harness.lock", "harness.yaml", "sub/AGENTS.md"},
 	Git: GitLayout{DotGit: "/wt/.git", GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true,
 		InGitDir: "/repo/.git/worktrees/wt", InCommonDir: "/repo/.git"},
 	Volumes: []string{"node_modules", "~/.cache"},

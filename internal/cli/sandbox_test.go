@@ -588,7 +588,10 @@ func TestUpProtectsGitRepoFiles(t *testing.T) {
 		setup func(s *sbx)
 		file  string
 	}{
-		"hooksPath": {func(s *sbx) { s.git(t, "config", "core.hooksPath", ".husky"); s.write(t, ".husky/pre-push", "#!/bin/sh\n") }, ".husky/pre-push"},
+		"hooksPath": {func(s *sbx) {
+			s.git(t, "config", "core.hooksPath", ".husky")
+			s.write(t, ".husky/pre-push", "#!/bin/sh\n")
+		}, ".husky/pre-push"},
 		"include": {func(s *sbx) {
 			s.git(t, "config", "include.path", "../shared.gitconfig")
 			s.write(t, "shared.gitconfig", "[user]\n\tname = Dev\n")
