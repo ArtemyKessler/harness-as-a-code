@@ -28,9 +28,11 @@ func HashTree(fsys fs.FS, dir string) (string, error) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		h, err := HashFile(fsys, p)
-		if err != nil {
-			return err
+		h := "symlink" // never follow links: their targets may be outside the tree or machine-specific
+		if d.Type()&fs.ModeSymlink == 0 {
+			if h, err = HashFile(fsys, p); err != nil {
+				return err
+			}
 		}
 		rel := strings.TrimPrefix(strings.TrimPrefix(p, dir), "/")
 		if dir == "." {

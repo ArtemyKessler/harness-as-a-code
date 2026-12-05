@@ -18,6 +18,8 @@ func Verify(r *spec.Resolved, fsys fs.FS, l *Lock, hacVersion string) (vs []spec
 
 	if hacVersion == "dev" {
 		warns = append(warns, "hac is a dev build; lock version not checked")
+	} else if l.Hac == "dev" {
+		warns = append(warns, "harness.lock was written by a dev build of hac; re-run hac lock with a release build")
 	} else if err := version.Compatible(l.Hac, hacVersion); err != nil {
 		add("lock.hac-version", "hac", err.Error())
 	}
@@ -28,6 +30,8 @@ func Verify(r *spec.Resolved, fsys fs.FS, l *Lock, hacVersion string) (vs []spec
 		switch {
 		case !ok:
 			stale("agents."+a, "agent is not locked")
+		case pin.Package != AgentPackages[a]:
+			stale("agents."+a, fmt.Sprintf("lock installs %s, expected %s", pin.Package, AgentPackages[a]))
 		case pin.Range != t.Agents[a].Version:
 			stale("agents."+a, fmt.Sprintf("lock has range %s, declaration %s", pin.Range, t.Agents[a].Version))
 		case !satisfies(pin.Range, pin.Version):

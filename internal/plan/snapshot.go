@@ -150,13 +150,13 @@ func Pins(l *lock.Lock) map[string]string {
 		return p
 	}
 	for a, pin := range l.Agents {
-		p["agent:"+a] = pin.Version
+		p["agent:"+a] = pin.Package + "@" + pin.Version
 	}
 	for k, pin := range l.Images {
 		p["image:"+k] = pin.Digest
 	}
 	for k, pin := range l.Skills {
-		p["skill:"+k] = pin.Commit
+		p["skill:"+k] = pin.Commit + " " + pin.SHA256
 	}
 	return p
 }

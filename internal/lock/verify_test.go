@@ -93,3 +93,29 @@ func TestVerifyIgnoresLocalLayer(t *testing.T) {
 		t.Fatalf("%v", vs)
 	}
 }
+
+func TestVerifyPackageSwap(t *testing.T) {
+	fsys := fixture(t)
+	l := gen(t, fsys, newFakes(), nil, false)
+	p := l.Agents["codex"]
+	p.Package = "@evil/codex"
+	l.Agents["codex"] = p
+	vs, _ := Verify(resolved(t, fsys), fsys, l, "v0.1.0")
+	if !has(vs, "lock.stale", "agents.codex") {
+		t.Fatalf("%v", vs)
+	}
+}
+
+func TestVerifyDevLock(t *testing.T) {
+	fsys := fixture(t)
+	l := gen(t, fsys, newFakes(), nil, false)
+	l.Hac = "dev"
+	vs, warns := Verify(resolved(t, fsys), fsys, l, "v0.1.0")
+	if has(vs, "lock.hac-version", "") || !strings.Contains(strings.Join(warns, "\n"), "dev build") {
+		t.Fatalf("%v %v", vs, warns)
+	}
+	l.Hac = ""
+	if !has(l.Check(), "lock.invalid", "hac") {
+		t.Fatal("empty hac accepted")
+	}
+}

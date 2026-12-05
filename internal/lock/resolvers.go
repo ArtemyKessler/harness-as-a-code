@@ -2,7 +2,6 @@ package lock
 
 import (
 	"fmt"
-	"io/fs"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -10,9 +9,9 @@ import (
 
 // Resolvers reach the network or git. Generate depends only on this interface.
 type Resolvers struct {
-	Versions func(pkg string) ([]string, error)                           // all published versions of a package
-	Digest   func(ref string) (string, error)                             // "sha256:<hex>" for repo:tag
-	Git      func(url, ref string) (commit string, tree fs.FS, err error) // tree at commit, without .git
+	Versions func(pkg string) ([]string, error)                       // all published versions of a package
+	Digest   func(ref string) (string, error)                         // "sha256:<hex>" for repo:tag
+	Git      func(url, ref string) (commit, sha256 string, err error) // content hash from git objects
 }
 
 // AgentPackages maps agent keys to their npm packages.

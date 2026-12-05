@@ -1,7 +1,6 @@
 package resolve
 
 import (
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -84,16 +83,40 @@ func TestGit(t *testing.T) {
 	want := gitRun(t, repo, "rev-parse", "v1^{commit}")
 
 	resolve := Git(t.TempDir())
+	var first string
 	for i := 0; i < 2; i++ { // second call reuses the cache
-		commit, tree, err := resolve("file://"+repo, "v1")
-		if err != nil || commit != want {
-			t.Fatalf("run %d: %s %v", i, commit, err)
+		commit, h, err := resolve("file://"+repo, "v1")
+		if err != nil || commit != want || !strings.HasPrefix(h, "sha256:") {
+			t.Fatalf("run %d: %s %s %v", i, commit, h, err)
 		}
-		if _, err := fs.Stat(tree, "SKILL.md"); err != nil {
-			t.Fatal(err)
+		if i == 1 && h != first {
+			t.Fatal("hash changed between runs")
 		}
-		if _, err := fs.Stat(tree, ".git"); err == nil {
-			t.Fatal(".git in tree")
-		}
+		first = h
+	}
+}
+
+func TestGitHashIgnoresCheckoutConfig(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	gitRun(t, repo, "init", "-q")
+	_ = os.WriteFile(filepath.Join(repo, "SKILL.md"), []byte("a\nb\n"), 0o644)
+	_ = os.Mkdir(filepath.Join(repo, "dir"), 0o755)
+	_ = os.Symlink("dir", filepath.Join(repo, "linkdir"))
+	gitRun(t, repo, "add", ".")
+	gitRun(t, repo, "commit", "-qm", "init")
+	gitRun(t, repo, "tag", "v1")
+	c1, h1, err := Git(t.TempDir())("file://"+repo, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "true")
+	c2, h2, err := Git(t.TempDir())("file://"+repo, "v1")
+	if err != nil || c1 != c2 || h1 != h2 || !strings.HasPrefix(h1, "sha256:") {
+		t.Fatalf("%s %s / %s %s / %v", c1, h1, c2, h2, err)
 	}
 }

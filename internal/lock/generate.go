@@ -125,13 +125,9 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		if err != nil {
 			return nil, err
 		}
-		commit, tree, err := res.Git(url, ref)
+		commit, h, err := res.Git(url, ref)
 		if err != nil {
 			return nil, fmt.Errorf("skill %s: %w", s, err)
-		}
-		h, err := HashTree(tree, ".")
-		if err != nil {
-			return nil, err
 		}
 		l.Skills[s] = SkillPin{Commit: commit, SHA256: h}
 	}

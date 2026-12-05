@@ -1,6 +1,7 @@
 package lock
 
 import (
+	"io/fs"
 	"testing"
 	"testing/fstest"
 )
@@ -37,5 +38,19 @@ func TestHashTreeIgnoresEmptyDirs(t *testing.T) {
 	b, _ := HashTree(fstest.MapFS{"d/x": {Data: []byte("1")}, "d/empty": {Mode: 0o755 | 1<<31}}, "d")
 	if a != b {
 		t.Fatal("empty dir changed hash")
+	}
+}
+
+func TestHashTreeSymlinkNotFollowed(t *testing.T) {
+	a := fstest.MapFS{"d/x": {Data: []byte("1")}, "d/link": {Data: []byte("/etc/hostname"), Mode: fs.ModeSymlink}}
+	b := fstest.MapFS{"d/x": {Data: []byte("1")}, "d/link": {Data: []byte("/etc/hostname"), Mode: fs.ModeSymlink}}
+	ha, err := HashTree(a, "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, _ := HashTree(b, "d")
+	c, _ := HashTree(fstest.MapFS{"d/x": {Data: []byte("1")}}, "d")
+	if ha != hb || ha == c {
+		t.Fatal("symlink not represented in hash")
 	}
 }

@@ -2,7 +2,6 @@ package lock
 
 import (
 	"fmt"
-	"io/fs"
 	"testing/fstest"
 )
 
@@ -50,17 +49,18 @@ func (f *fakes) resolvers() Resolvers {
 			}
 			return d, nil
 		},
-		Git: func(url, ref string) (string, fs.FS, error) {
+		Git: func(url, ref string) (string, string, error) {
 			f.calls["git"]++
 			if f.fail == "git" {
-				return "", nil, fmt.Errorf("git down")
+				return "", "", fmt.Errorf("git down")
 			}
 			k := url + "@" + ref
 			t, ok := f.trees[k]
 			if !ok {
-				return "", nil, fmt.Errorf("no such repo")
+				return "", "", fmt.Errorf("no such repo")
 			}
-			return f.commits[k], t, nil
+			h, err := HashTree(t, ".")
+			return f.commits[k], h, err
 		},
 	}
 }

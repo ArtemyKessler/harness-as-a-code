@@ -89,6 +89,11 @@ func (l *Lock) Check() []spec.Violation {
 	bad := func(path, msg string) {
 		vs = append(vs, spec.Violation{Rule: "lock.invalid", Path: path, Msg: msg})
 	}
+	if l.Hac != "dev" {
+		if _, err := semver.NewVersion(l.Hac); err != nil {
+			bad("hac", fmt.Sprintf("%q is not a hac version", l.Hac))
+		}
+	}
 	for _, k := range keys(l.Agents) {
 		if _, err := semver.StrictNewVersion(trimV(l.Agents[k].Version)); err != nil {
 			bad("agents."+k+".version", fmt.Sprintf("%q is not an exact version", l.Agents[k].Version))

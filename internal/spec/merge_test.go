@@ -165,3 +165,20 @@ func TestLoadMountSyntaxAndHookExists(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestMergeLocalRepeatsTeamRemoteSkill(t *testing.T) {
+	files := map[string]string{
+		"harness.yaml":       "version: 1\nskills: [\"git+https://h.example/s@v1\"]\n",
+		"harness.local.yaml": "version: 1\nskills: [\"git+https://h.example/s@v1\"]\n",
+	}
+	fsys := repoFS(files)
+	tr, _ := Load(fsys, "harness.yaml")
+	lr, _ := Load(fsys, "harness.local.yaml")
+	r, vs := Merge(tr, lr)
+	if r.Origin["skill:git+https://h.example/s@v1"] != LayerTeam {
+		t.Fatalf("origin flipped to %s", r.Origin["skill:git+https://h.example/s@v1"])
+	}
+	if len(vs) != 1 || vs[0].Rule != "local.override" {
+		t.Fatalf("violations = %v", vs)
+	}
+}

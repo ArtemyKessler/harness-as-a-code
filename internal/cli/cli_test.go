@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,7 +38,7 @@ func fakeDeps() Deps {
 			return []string{"0.9.1", "2.3.0"}, nil
 		},
 		Digest: func(string) (string, error) { return "sha256:" + strings.Repeat("a", 64), nil },
-		Git:    func(string, string) (string, fs.FS, error) { return "", nil, fmt.Errorf("no git in tests") },
+		Git:    func(string, string) (string, string, error) { return "", "", fmt.Errorf("no git in tests") },
 	}}
 }
 
@@ -242,7 +241,7 @@ func TestPlanShowsPins(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "s.json")
 	_ = os.WriteFile(empty, []byte("{}"), 0o644)
 	code, out, _ := run("-C", dir, "plan", "--against", empty)
-	if code != 0 || !strings.Contains(out, "+ pin:agent:codex = 0.9.1") {
+	if code != 0 || !strings.Contains(out, "+ pin:agent:codex = @openai/codex@0.9.1") {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
 }

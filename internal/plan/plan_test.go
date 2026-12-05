@@ -106,9 +106,9 @@ func TestPlanShowsHooksSecretsMounts(t *testing.T) {
 
 func TestPinsFromLock(t *testing.T) {
 	r, fsys := rendertest.Resolve(t, filepath.Join("..", "render", "testdata", "in", "minimal"))
-	l := &lock.Lock{Agents: map[string]lock.AgentPin{"codex": {Range: "0.x", Version: "0.9.1"}}}
+	l := &lock.Lock{Agents: map[string]lock.AgentPin{"codex": {Range: "0.x", Package: "@openai/codex", Version: "0.9.1"}}}
 	s := Build(r, nil, nil, fsys, l)
-	if c := find(Diff(Snapshot{}, s), "added", "pin:agent:codex"); c == nil || c.New != "0.9.1" {
+	if c := find(Diff(Snapshot{}, s), "added", "pin:agent:codex"); c == nil || c.New != "@openai/codex@0.9.1" {
 		t.Fatalf("pin change = %+v", c)
 	}
 }

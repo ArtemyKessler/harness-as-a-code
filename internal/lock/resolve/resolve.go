@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -64,41 +63,34 @@ func Images() func(ref string) (string, error) {
 	}
 }
 
-// Git fetches url@ref into cacheDir and returns the commit and its file tree (without .git).
-func Git(cacheDir string) func(url, ref string) (string, fs.FS, error) {
-	return func(repoURL, ref string) (string, fs.FS, error) {
+// Git fetches url@ref into a bare cache repository and returns the commit and a content hash
+// computed from git objects (`git ls-tree -r`: mode, type, blob id, path). The hash does not
+// depend on checkout settings such as core.autocrlf, filters or symlink handling.
+func Git(cacheDir string) func(url, ref string) (string, string, error) {
+	return func(repoURL, ref string) (string, string, error) {
 		sum := sha256.Sum256([]byte(repoURL))
 		repo := filepath.Join(cacheDir, "repos", hex.EncodeToString(sum[:8]))
 		if _, err := os.Stat(filepath.Join(repo, "HEAD")); err != nil {
 			if err := os.MkdirAll(repo, 0o755); err != nil {
-				return "", nil, err
+				return "", "", err
 			}
 			if _, err := git(repo, "init", "-q", "--bare"); err != nil {
-				return "", nil, err
+				return "", "", err
 			}
 		}
 		if _, err := git(repo, "fetch", "-q", "--depth", "1", repoURL, ref); err != nil {
-			return "", nil, err
+			return "", "", err
 		}
 		commit, err := git(repo, "rev-parse", "FETCH_HEAD^{commit}")
 		if err != nil {
-			return "", nil, err
+			return "", "", err
 		}
-		tree := filepath.Join(cacheDir, "trees", commit)
-		if _, err := os.Stat(tree); err != nil {
-			tmp := tree + ".tmp"
-			_ = os.RemoveAll(tmp)
-			if err := os.MkdirAll(tmp, 0o755); err != nil {
-				return "", nil, err
-			}
-			if _, err := gitIn(repo, tmp, "--work-tree", tmp, "checkout", "-q", commit, "--", "."); err != nil {
-				return "", nil, err
-			}
-			if err := os.Rename(tmp, tree); err != nil {
-				return "", nil, err
-			}
+		tree, err := git(repo, "ls-tree", "-r", "--full-tree", commit)
+		if err != nil {
+			return "", "", err
 		}
-		return commit, os.DirFS(tree), nil
+		h := sha256.Sum256([]byte(tree + "\n"))
+		return commit, "sha256:" + hex.EncodeToString(h[:]), nil
 	}
 }
 
