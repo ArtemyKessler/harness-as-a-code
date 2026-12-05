@@ -3,6 +3,7 @@ package spec
 import (
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -76,6 +77,12 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 		if len(l.Volumes) > 0 {
 			add("local.field", "volumes", "volumes are set by the team layer")
 		}
+		teamSecrets := map[string]bool{}
+		for _, m := range t.MCP {
+			for _, sec := range m.Secrets {
+				teamSecrets[sec] = true
+			}
+		}
 		for _, name := range sortedKeys(l.MCP) {
 			if _, ok := t.MCP[name]; ok {
 				add("local.override", "mcp."+name, "personal layer cannot override a team MCP server")
@@ -84,8 +91,30 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 			if e.MCP == nil {
 				e.MCP = map[string]MCP{}
 			}
-			e.MCP[name] = l.MCP[name]
+			m := l.MCP[name]
+			for _, sec := range m.Secrets {
+				if !teamSecrets[sec] {
+					add("local.secret", "mcp."+name+".secrets", fmt.Sprintf("%s is not declared by any team MCP server", sec))
+				}
+			}
+			for _, mt := range m.Mounts {
+				if mt != "workspace:ro" {
+					add("local.mount", "mcp."+name+".mounts", fmt.Sprintf("%q: personal MCP servers may only mount workspace:ro", mt))
+				}
+			}
+			e.MCP[name] = m
 			r.Origin["mcp."+name] = LayerLocal
+		}
+		teamSkill := map[string]bool{}
+		for _, p := range team.Expanded.Skills {
+			if !IsRemote(p) {
+				teamSkill[path.Base(p)] = true
+			}
+		}
+		for _, p := range local.Expanded.Skills {
+			if !IsRemote(p) && teamSkill[path.Base(p)] {
+				add("local.override", "skills", fmt.Sprintf("%s: a team skill with this name exists", p))
+			}
 		}
 		for _, a := range l.Permissions.Allow {
 			if !allowsOwnMCP(a, l.MCP, t.MCP) {

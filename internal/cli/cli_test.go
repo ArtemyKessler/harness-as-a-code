@@ -73,7 +73,7 @@ func TestPlanAgainstSelf(t *testing.T) {
 		t.Fatalf("render: %s", e)
 	}
 	code, out, e := run("-C", dir, "plan")
-	if code != 0 || strings.TrimSpace(out) != "No changes." {
+	if code != 0 || !strings.HasPrefix(out, "No changes.\n") {
 		t.Fatalf("code=%d out=%q err=%q", code, out, e)
 	}
 	code, out, _ = run("-C", t.TempDir(), "plan")
@@ -113,5 +113,31 @@ func TestInitCreatesGuards(t *testing.T) {
 	}
 	if code, _, _ := run("-C", dir, "init"); code != 2 {
 		t.Fatalf("second init: %d", code)
+	}
+}
+
+func TestRenderOutDoesNotWipeForeignDir(t *testing.T) {
+	dir := repo(t, map[string]string{"harness.yaml": okYAML})
+	out := t.TempDir()
+	keep := filepath.Join(out, "important", "file")
+	_ = os.MkdirAll(filepath.Dir(keep), 0o755)
+	_ = os.WriteFile(keep, []byte("x"), 0o644)
+	if code, _, _ := run("-C", dir, "render", "--out", out); code != 2 {
+		t.Fatalf("render into foreign dir: code=%d", code)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("foreign file deleted")
+	}
+}
+
+func TestSymlinkOutsideRepoRejected(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	_ = os.WriteFile(outside, []byte("host secret"), 0o644)
+	dir := repo(t, map[string]string{"harness.yaml": okYAML + "instructions: [AGENTS.md]\n"})
+	if err := os.Symlink(outside, filepath.Join(dir, "AGENTS.md")); err != nil {
+		t.Skip(err)
+	}
+	if code, _, _ := run("-C", dir, "validate"); code != 2 {
+		t.Fatalf("code=%d", code)
 	}
 }

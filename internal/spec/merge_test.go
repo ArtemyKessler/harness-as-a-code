@@ -2,6 +2,7 @@ package spec
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +118,50 @@ func TestMergeLocalDenyAppends(t *testing.T) {
 	want := []string{"Bash(curl:*)", "Bash(git push:*)"}
 	if !reflect.DeepEqual(r.Effective.Permissions.Deny, want) {
 		t.Fatalf("deny = %v", r.Effective.Permissions.Deny)
+	}
+}
+
+func TestMergeLocalSecretsMountsSkills(t *testing.T) {
+	files := map[string]string{
+		"harness.yaml":                   "version: 1\nskills: [harness/skills/*]\nmcp:\n  github: { image: \"x@sha256:1\", secrets: [GITHUB_TOKEN], network: [] }\n",
+		"harness/skills/review/SKILL.md": "team",
+		"harness/mine/review/SKILL.md":   "local",
+		"harness/tools/t":                "x",
+		"harness.local.yaml": "version: 1\nskills: [harness/mine/review]\nmcp:\n" +
+			"  a: { command: harness/tools/t, network: [], secrets: [AWS_SECRET_ACCESS_KEY] }\n" +
+			"  b: { command: harness/tools/t, network: [], secrets: [GITHUB_TOKEN], mounts: [\"workspace:rw\"] }\n",
+	}
+	fsys := repoFS(files)
+	tr, err := Load(fsys, "harness.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lr, err := Load(fsys, "harness.local.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, vs := Merge(tr, lr)
+	got := map[string]bool{}
+	for _, v := range vs {
+		got[v.Rule+" "+v.Path] = true
+	}
+	for _, want := range []string{"local.secret mcp.a.secrets", "local.mount mcp.b.mounts", "local.override skills"} {
+		if !got[want] {
+			t.Errorf("missing %q in %v", want, vs)
+		}
+	}
+	if got["local.secret mcp.b.secrets"] {
+		t.Error("team-declared secret flagged")
+	}
+}
+
+func TestLoadMountSyntaxAndHookExists(t *testing.T) {
+	_, err := Load(repoFS(map[string]string{"harness.yaml": "version: 1\nmcp:\n  a: { image: \"x@sha256:1\", network: [], mounts: [\"/:/host:rw\"] }\n"}), "harness.yaml")
+	if err == nil || !strings.Contains(err.Error(), "mounts") {
+		t.Fatalf("err = %v", err)
+	}
+	_, err = Load(repoFS(map[string]string{"harness.yaml": "version: 1\nhooks:\n  pre_tool: [{ match: Bash, run: harness/hooks/nope.sh }]\n"}), "harness.yaml")
+	if err == nil || !strings.Contains(err.Error(), "nope.sh") {
+		t.Fatalf("err = %v", err)
 	}
 }

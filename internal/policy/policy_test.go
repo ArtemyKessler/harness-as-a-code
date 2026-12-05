@@ -86,3 +86,27 @@ func TestRegistryInEgress(t *testing.T) {
 		t.Fatalf("false positive: %v", ok)
 	}
 }
+
+func TestWildcardExecBareAndInner(t *testing.T) {
+	for _, allow := range []string{"Bash", "Bash(python*)", "Bash(git ?ush)"} {
+		vs := check(t, map[string]string{"harness.yaml": "version: 1\npermissions: { allow: [\"" + allow + "\"] }\n"})
+		if !has(vs, "policy.wildcard-exec", "") {
+			t.Errorf("%s not flagged", allow)
+		}
+	}
+}
+
+func TestUnprotectedSource(t *testing.T) {
+	vs := check(t, map[string]string{
+		"harness.yaml": "version: 1\ninstructions: [docs/x.md]\nhooks:\n  pre_tool: [{ match: Bash, run: scripts/h.sh }]\n",
+		"docs/x.md":    "x",
+		"scripts/h.sh": "#!/bin/sh",
+	})
+	if !has(vs, "policy.unprotected-source", "instructions") || !has(vs, "policy.unprotected-source", "hooks.pre_tool") {
+		t.Fatalf("violations = %v", vs)
+	}
+	ok := check(t, map[string]string{"harness.yaml": "version: 1\ninstructions: [AGENTS.md, harness/r.md]\n", "AGENTS.md": "a", "harness/r.md": "r"})
+	if has(ok, "policy.unprotected-source", "") {
+		t.Fatalf("false positive: %v", ok)
+	}
+}

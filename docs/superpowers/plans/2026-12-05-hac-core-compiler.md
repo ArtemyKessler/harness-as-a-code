@@ -280,3 +280,10 @@ testdata/...                       # входы и golden
 - [ ] **Step 4: Run** `go test ./... && go vet ./... && CGO_ENABLED=0 go build ./cmd/hac` — Expected: PASS, бинарник собран.
 - [ ] **Step 5: Smoke** — `./hac -C testdata/... plan` на кейсе `full` выводит изменения прав, сети, MCP и контекста. Приложить вывод в описание PR.
 - [ ] **Step 6: Commit** — `feat(cli): validate, plan, render, init`
+
+## Контракт для плана 3 (compose-бэкенд), выявлен при реализации
+
+- В контейнере агента задать `HAC_SANDBOX=1` (иначе SessionStart-гард из `hac init` остановит сессию).
+- Отрендеренные файлы (`/etc/claude-code/**`, `/etc/codex/**`, `/home/agent/.claude/skills/**`, `/home/agent/.codex/AGENTS.md`) монтировать только на чтение.
+- Поставлять `/usr/local/lib/hac/protect-paths` (хук Codex на `apply_patch|Edit|Write`).
+- MCP поднимать по адресу `http://mcp-<name>:8080/mcp`; имена MCP сравнивать без учёта регистра (DNS).

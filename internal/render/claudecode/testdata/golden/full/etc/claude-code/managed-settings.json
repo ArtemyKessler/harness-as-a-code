@@ -54,5 +54,7 @@
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "HAC_SANDBOX": "1"
   },
-  "model": "claude-opus-5-5"
+  "model": "claude-opus-5-5",
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedHooksOnly": true
 }

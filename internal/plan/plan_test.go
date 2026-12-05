@@ -93,3 +93,12 @@ func TestNoChangesText(t *testing.T) {
 		t.Fatalf("got %q", buf.String())
 	}
 }
+
+func TestPlanShowsHooksSecretsMounts(t *testing.T) {
+	cs := Diff(Snapshot{}, snap(t, "full"))
+	for _, k := range []string{"hook:Bash:harness/hooks/block-dangerous.sh", "mcp-secret:github:GITHUB_TOKEN"} {
+		if find(cs, "added", k) == nil {
+			t.Errorf("no added %s", k)
+		}
+	}
+}

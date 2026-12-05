@@ -37,6 +37,9 @@ type settings struct {
 	Hooks       map[string][]hookGroup `json:"hooks,omitempty"`
 	Env         map[string]string      `json:"env"`
 	Model       string                 `json:"model,omitempty"`
+	// Project and user settings cannot add permission rules or hooks (spec Q9).
+	AllowManagedPermissionRulesOnly bool `json:"allowManagedPermissionRulesOnly"`
+	AllowManagedHooksOnly           bool `json:"allowManagedHooksOnly"`
 }
 
 type mcpServer struct {
@@ -63,6 +66,9 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		Permissions: permissions{Allow: nonNil(e.Permissions.Allow), Deny: deny, DefaultMode: mode},
 		Env:         map[string]string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "HAC_SANDBOX": "1"},
 		Model:       e.Model[Agent],
+
+		AllowManagedPermissionRulesOnly: true,
+		AllowManagedHooksOnly:           true,
 	}
 	for _, h := range e.Hooks.PreTool {
 		if s.Hooks == nil {

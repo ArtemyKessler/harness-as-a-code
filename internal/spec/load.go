@@ -72,6 +72,11 @@ func Load(fsys fs.FS, file string) (*LoadResult, error) {
 		if (m.Image == "") == (m.Command == "") {
 			return nil, &LoadError{File: file, Msg: fmt.Sprintf("mcp.%s: exactly one of image or command must be set", name)}
 		}
+		for _, mt := range m.Mounts {
+			if !slices.Contains(ValidMounts, mt) {
+				return nil, &LoadError{File: file, Msg: fmt.Sprintf("mcp.%s.mounts: %q: want one of %v", name, mt, ValidMounts)}
+			}
+		}
 		if m.Command != "" {
 			c, ok := cleanRel(m.Command)
 			if !ok {
@@ -83,8 +88,12 @@ func Load(fsys fs.FS, file string) (*LoadResult, error) {
 		}
 	}
 	for i, hr := range h.Hooks.PreTool {
-		if _, ok := cleanRel(hr.Run); !ok {
+		c, ok := cleanRel(hr.Run)
+		if !ok {
 			return nil, bad(fmt.Sprintf("hooks.pre_tool[%d].run", i), hr.Run)
+		}
+		if _, err := fs.Stat(fsys, c); err != nil {
+			return nil, &LoadError{File: file, Msg: fmt.Sprintf("hooks.pre_tool[%d].run: %s not found", i, c)}
 		}
 	}
 	if res.Expanded.Instructions, err = expand(fsys, file, "instructions", h.Instructions, &res.Warnings, false); err != nil {

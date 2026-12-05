@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 
@@ -21,7 +22,10 @@ type Snapshot struct {
 	Deny       []string            `json:"deny"`
 	Egress     map[string][]string `json:"egress"` // "agent" | "mcp:<name>" → hosts
 	Registries []string            `json:"registries"`
-	MCP        map[string]string   `json:"mcp"`     // name → image or command
+	MCP        map[string]string   `json:"mcp"` // name → image or command
+	MCPSecrets map[string][]string `json:"mcp_secrets"`
+	MCPMounts  map[string][]string `json:"mcp_mounts"`
+	Hooks      []string            `json:"hooks"`   // "<match>:<run>"
 	Context    []ContextItem       `json:"context"` // instructions and skills
 	Local      []string            `json:"local"`   // change keys that come from the personal layer
 	Files      map[string]string   `json:"files"`   // "<agent>:<path>" → sha256 hex
@@ -48,6 +52,8 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 		Egress:     map[string][]string{},
 		Registries: sorted(e.Network.Registries),
 		MCP:        map[string]string{},
+		MCPSecrets: map[string][]string{},
+		MCPMounts:  map[string][]string{},
 		Files:      map[string]string{},
 		Warnings:   warns,
 	}
@@ -82,6 +88,18 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 		}
 		s.MCP[name] = v
 		local("mcp."+name, "mcp:"+name)
+		if len(m.Secrets) > 0 {
+			s.MCPSecrets[name] = sorted(m.Secrets)
+			for _, sec := range m.Secrets {
+				local("mcp."+name, "mcp-secret:"+name+":"+sec)
+			}
+		}
+		if len(m.Mounts) > 0 {
+			s.MCPMounts[name] = sorted(m.Mounts)
+			for _, mt := range m.Mounts {
+				local("mcp."+name, "mcp-mount:"+name+":"+mt)
+			}
+		}
 		who := "mcp:" + name
 		if m.Network != nil && len(*m.Network) > 0 {
 			s.Egress[who] = sorted(*m.Network)
@@ -90,6 +108,12 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 			}
 		}
 	}
+	for _, h := range e.Hooks.PreTool {
+		k := h.Match + ":" + path.Clean(h.Run)
+		s.Hooks = append(s.Hooks, k)
+		local("hook:"+h.Match+":"+h.Run, "hook:"+k)
+	}
+	s.Hooks = sorted(s.Hooks)
 	for _, p := range r.Expanded.Instructions {
 		layer := string(r.Origin["instruction:"+p])
 		s.Context = append(s.Context, ContextItem{Source: p, Layer: layer, Tokens: tokens(size(fsys, p))})
@@ -163,6 +187,19 @@ func flatten(s Snapshot) map[string]string {
 	}
 	for k, v := range s.MCP {
 		m["mcp:"+k] = v
+	}
+	for k, vs := range s.MCPSecrets {
+		for _, v := range vs {
+			m["mcp-secret:"+k+":"+v] = ""
+		}
+	}
+	for k, vs := range s.MCPMounts {
+		for _, v := range vs {
+			m["mcp-mount:"+k+":"+v] = ""
+		}
+	}
+	for _, h := range s.Hooks {
+		m["hook:"+h] = ""
 	}
 	for _, c := range s.Context {
 		m["context:"+c.Source] = strings.TrimSpace(c.Layer + " " + itoa(c.Tokens) + " tokens")

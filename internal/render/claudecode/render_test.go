@@ -62,3 +62,17 @@ func TestProtectedPathsDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedOnlyLocks(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "testdata", "in", "minimal"))
+	files, _, _ := Render(r, fsys)
+	var s map[string]any
+	if err := json.Unmarshal(files["/etc/claude-code/managed-settings.json"], &s); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"allowManagedPermissionRulesOnly", "allowManagedHooksOnly"} {
+		if s[k] != true {
+			t.Errorf("%s = %v", k, s[k])
+		}
+	}
+}

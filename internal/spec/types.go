@@ -63,3 +63,6 @@ type SecretSource struct {
 
 // SupportedAgents lists agent keys hac can render.
 var SupportedAgents = []string{"claude-code", "codex"}
+
+// ValidMounts are the only mounts an MCP container may request.
+var ValidMounts = []string{"workspace:ro", "workspace:rw"}

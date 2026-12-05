@@ -75,3 +75,26 @@ func TestAutonomyMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestRequirementsLockSettings(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "testdata", "in", "full"))
+	files, _, _ := Render(r, fsys)
+	req := string(files["/etc/codex/requirements.toml"])
+	for _, w := range []string{"allowed_approval_policies = ['never']", "allowed_sandbox_modes = ['danger-full-access']", "url = 'http://mcp-github:8080/mcp'", "decision = 'forbidden'", "memories = false"} {
+		if !strings.Contains(req, w) {
+			t.Errorf("requirements.toml lacks %q:\n%s", w, req)
+		}
+	}
+	if _, ok := files["/etc/codex/managed_config.toml"]; !ok {
+		t.Error("no managed_config.toml")
+	}
+}
+
+func TestExactAllowNotWidened(t *testing.T) {
+	if _, ok := PrefixRule("Bash(npm test)", "allow"); ok {
+		t.Fatal("exact allow must not become a prefix allow")
+	}
+	if _, ok := PrefixRule("Bash(npm test)", "forbidden"); !ok {
+		t.Fatal("exact deny should still become a prefix deny")
+	}
+}

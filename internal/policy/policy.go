@@ -4,14 +4,28 @@ package policy
 import (
 	"fmt"
 	"io/fs"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
 
+	"github.com/bmatcuk/doublestar/v4"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
-var wildcardExec = regexp.MustCompile(`^Bash\((\*|[^)]*:\*|[^)]* \*)\)$`)
+var wildcardExec = regexp.MustCompile(`^Bash$|^Bash\([^)]*[*?][^)]*\)$`)
+
+// protected reports whether a repository path is read-only for the agent (render.ProtectedPaths).
+func protected(p string) bool {
+	for _, pat := range render.ProtectedPaths {
+		if ok, _ := doublestar.Match(pat, p); ok {
+			return true
+		}
+	}
+	return false
+}
 
 // Check returns policy violations for r. fsys is the repository root.
 func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
@@ -38,6 +52,28 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 		if slices.Contains(e.Network.Egress, h) {
 			add("policy.registry-in-egress", "network.egress", fmt.Sprintf("%s is a registry: list it only under network.registries (read-only)", h))
 		}
+	}
+
+	src := func(field, p string) {
+		if !protected(p) {
+			add("policy.unprotected-source", field, fmt.Sprintf("%s is outside the read-only harness paths; move it under harness/", p))
+		}
+	}
+	for _, p := range r.Expanded.Instructions {
+		src("instructions", p)
+	}
+	for _, p := range r.Expanded.Skills {
+		if !spec.IsRemote(p) {
+			src("skills", p)
+		}
+	}
+	for _, n := range names {
+		if c := e.MCP[n].Command; c != "" {
+			src("mcp."+n+".command", path.Clean(c))
+		}
+	}
+	for _, h := range e.Hooks.PreTool {
+		src("hooks.pre_tool", path.Clean(h.Run))
 	}
 
 	files := []string{"harness.yaml", "harness.local.yaml"}

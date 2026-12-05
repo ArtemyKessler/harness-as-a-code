@@ -37,6 +37,41 @@ type shellEnv struct {
 	Set map[string]string `toml:"set"`
 }
 
+// requirements.toml holds constraints user and project config cannot weaken.
+type requirements struct {
+	AllowedApprovalPolicies []string          `toml:"allowed_approval_policies"`
+	AllowedSandboxModes     []string          `toml:"allowed_sandbox_modes"`
+	Features                map[string]bool   `toml:"features"`
+	MCPServers              map[string]reqMCP `toml:"mcp_servers"` // empty table disables all MCP servers
+	Rules                   reqRules          `toml:"rules"`
+}
+
+type reqMCP struct {
+	Identity map[string]string `toml:"identity,inline"`
+}
+
+type reqRules struct {
+	PrefixRules []reqRule `toml:"prefix_rules,inline"`
+}
+
+type reqToken struct {
+	Token string `toml:"token"`
+}
+
+type reqRule struct {
+	Pattern       []reqToken `toml:"pattern"`
+	Decision      string     `toml:"decision"`
+	Justification string     `toml:"justification"`
+}
+
+func tokens(pat []string) []reqToken {
+	out := make([]reqToken, len(pat))
+	for i, p := range pat {
+		out[i] = reqToken{Token: p}
+	}
+	return out
+}
+
 type hookCmd struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -76,7 +111,18 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		return nil, nil, err
 	}
 	out[SystemDir+"/config.toml"] = buf.Bytes()
+	// managed_config.toml overrides user and project config.toml at startup; system config.toml does not.
+	out[SystemDir+"/managed_config.toml"] = buf.Bytes()
 
+	req := requirements{
+		AllowedApprovalPolicies: []string{cfg.ApprovalPolicy},
+		AllowedSandboxModes:     []string{cfg.SandboxMode},
+		Features:                map[string]bool{"memories": false},
+		MCPServers:              map[string]reqMCP{},
+	}
+	for name := range e.MCP {
+		req.MCPServers[name] = reqMCP{Identity: map[string]string{"url": render.MCPURL(name)}}
+	}
 	var rules bytes.Buffer
 	fmt.Fprintf(&rules, "# %s\n", render.GeneratedHeader)
 	for _, set := range []struct {
@@ -86,13 +132,24 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		for _, p := range set.perms {
 			if rule, ok := PrefixRule(p, set.decision); ok {
 				rules.WriteString(rule + "\n")
+				if set.decision == "forbidden" {
+					pat, _ := Pattern(p)
+					req.Rules.PrefixRules = append(req.Rules.PrefixRules, reqRule{Pattern: tokens(pat), Decision: "forbidden", Justification: "denied by harness.yaml"})
+				}
 			} else if !isMCPTool(p) {
 				warns = append(warns, render.Warning{Agent: Agent, Feature: "permissions",
-					Msg: p + " not expressible in codex; enforced only by sandbox"})
+					Msg: p + " not expressible in codex rules; not granted there, enforced only by sandbox"})
 			}
 		}
 	}
 	out[SystemDir+"/rules/harness.rules"] = rules.Bytes()
+
+	var rb bytes.Buffer
+	fmt.Fprintf(&rb, "# %s\n", render.GeneratedHeader)
+	if err := toml.NewEncoder(&rb).Encode(req); err != nil {
+		return nil, nil, err
+	}
+	out[SystemDir+"/requirements.toml"] = rb.Bytes()
 
 	pre := []hookGroup{{Matcher: "apply_patch|Edit|Write", Hooks: []hookCmd{{Type: "command", Command: ProtectCmd}}}}
 	for _, h := range e.Hooks.PreTool {

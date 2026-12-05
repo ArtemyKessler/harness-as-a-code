@@ -22,9 +22,12 @@ func Pattern(perm string) ([]string, bool) {
 }
 
 // PrefixRule renders one Starlark prefix_rule line. decision is "allow" or "forbidden".
+//
+// An exact Claude rule such as "Bash(npm test)" only becomes a deny: as an allow, a Codex prefix
+// rule would also allow "npm test <anything>", which is wider than declared.
 func PrefixRule(perm, decision string) (string, bool) {
 	pat, ok := Pattern(perm)
-	if !ok {
+	if !ok || (decision == "allow" && !strings.HasSuffix(perm, ":*)")) {
 		return "", false
 	}
 	quoted := make([]string, len(pat))

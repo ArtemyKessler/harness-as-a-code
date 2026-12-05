@@ -139,7 +139,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 // resolve loads both layers, merges them and runs policies. err is a parse/usage failure.
 func resolve(dir string) (*spec.Resolved, fs.FS, []spec.Violation, error) {
-	fsys := os.DirFS(dir)
+	// os.Root refuses symlinks that lead outside the repository, so host files can't leak into configs.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	fsys := root.FS()
 	team, err := spec.Load(fsys, "harness.yaml")
 	if err != nil {
 		return nil, nil, nil, err
@@ -188,8 +193,19 @@ func build(r *spec.Resolved, fsys fs.FS) (map[string]render.FileSet, plan.Snapsh
 }
 
 func writeRender(out string, files map[string]render.FileSet, snap plan.Snapshot) error {
-	if err := os.RemoveAll(out); err != nil {
+	entries, err := os.ReadDir(out)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	if len(entries) > 0 {
+		if _, err := os.Stat(filepath.Join(out, "snapshot.json")); err != nil {
+			return fmt.Errorf("%s is not empty and was not written by hac render; refusing to overwrite", out)
+		}
+	}
+	for agent := range renderers {
+		if err := os.RemoveAll(filepath.Join(out, agent)); err != nil {
+			return err
+		}
 	}
 	for agent, fset := range files {
 		for p, b := range fset {
