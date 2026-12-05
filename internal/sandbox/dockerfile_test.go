@@ -1,6 +1,9 @@
 package sandbox
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -58,5 +61,33 @@ func TestImageTagChangesWithContent(t *testing.T) {
 	a, b := ImageTag("hac-agent-p", []byte("x")), ImageTag("hac-agent-p", []byte("y"))
 	if a == b || !strings.HasPrefix(a, "hac-agent-p:") || len(a) != len("hac-agent-p:")+12 {
 		t.Fatal(a, b)
+	}
+}
+
+// A base that already carries the tools (a prepared or air-gapped base) must not need apt.
+func TestAgentBaseToolsCheck(t *testing.T) {
+	if !strings.Contains(string(AgentDockerfile(agentImg)), "RUN "+BaseToolsCheck+" \\\n    || { apt-get update") {
+		t.Fatal("apt-get is not guarded by BaseToolsCheck")
+	}
+	dir := t.TempDir()
+	run := func() error {
+		cmd := exec.Command("/bin/sh", "-c", BaseToolsCheck)
+		cmd.Env = []string{"PATH=" + dir}
+		return cmd.Run()
+	}
+	tools := []string{"sshd", "git", "curl", "bash", "update-ca-certificates"}
+	for _, tool := range tools[:4] {
+		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if run() == nil {
+		t.Fatal("check passed without update-ca-certificates")
+	}
+	if err := os.WriteFile(filepath.Join(dir, tools[4]), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil {
+		t.Fatalf("check failed with all tools present: %v", err)
 	}
 }

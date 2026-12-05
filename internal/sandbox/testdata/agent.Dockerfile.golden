@@ -2,11 +2,12 @@
 FROM hac-runtime:dev AS hac
 FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 USER root
-RUN command -v apt-get >/dev/null && command -v node >/dev/null && command -v npm >/dev/null \
-    || { echo "hac: runtime base must be Debian/Ubuntu with node>=20 and npm" >&2; exit 1; }
-RUN apt-get update \
+RUN command -v node >/dev/null && command -v npm >/dev/null \
+    || { echo "hac: runtime base must have node>=20 and npm" >&2; exit 1; }
+RUN command -v sshd >/dev/null && command -v git >/dev/null && command -v curl >/dev/null && command -v bash >/dev/null && command -v update-ca-certificates >/dev/null \
+    || { apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server git ca-certificates curl bash \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/*; }
 RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.337 @openai/codex@0.174.0 && npm cache clean --force
 COPY --from=hac /hac/ /usr/local/lib/hac/
 RUN set -e; mkdir -p /usr/local/lib/hac/real; bin="$(npm prefix -g)/bin"; \

@@ -37,6 +37,11 @@ PermitUserEnvironment no
 SetEnv HAC_SANDBOX=1
 `
 
+// BaseToolsCheck succeeds when the base already has what the agent image needs, so a
+// prepared (or air-gapped) base builds without apt; otherwise apt installs it (Debian/Ubuntu).
+const BaseToolsCheck = "command -v sshd >/dev/null && command -v git >/dev/null && command -v curl >/dev/null" +
+	" && command -v bash >/dev/null && command -v update-ca-certificates >/dev/null"
+
 // AgentDockerfile renders the agent image: locked agent CLIs behind the one-agent wrapper,
 // the hac helpers, sshd for Claude Desktop and a user matching the host UID/GID.
 func AgentDockerfile(in AgentImage) []byte {
@@ -44,11 +49,12 @@ func AgentDockerfile(in AgentImage) []byte {
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	w("# %s\n", render.GeneratedHeader)
 	w("FROM %s AS hac\nFROM %s\nUSER root\n", in.Runtime, in.Base)
-	w("RUN command -v apt-get >/dev/null && command -v node >/dev/null && command -v npm >/dev/null \\\n")
-	w("    || { echo \"hac: runtime base must be Debian/Ubuntu with node>=20 and npm\" >&2; exit 1; }\n")
-	w("RUN apt-get update \\\n")
+	w("RUN command -v node >/dev/null && command -v npm >/dev/null \\\n")
+	w("    || { echo \"hac: runtime base must have node>=20 and npm\" >&2; exit 1; }\n")
+	w("RUN %s \\\n", BaseToolsCheck)
+	w("    || { apt-get update \\\n")
 	w("    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server git ca-certificates curl bash \\\n")
-	w("    && rm -rf /var/lib/apt/lists/*\n")
+	w("    && rm -rf /var/lib/apt/lists/*; }\n")
 	if len(in.Agents) > 0 {
 		pkgs := make([]string, len(in.Agents))
 		for i, a := range in.Agents {

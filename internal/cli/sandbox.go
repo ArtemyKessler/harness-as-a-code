@@ -299,6 +299,10 @@ func loadState(stateDir string) (*State, error) {
 }
 
 func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Writer) error {
+	if d.UID == 0 {
+		fmt.Fprintln(stderr, "hac up: refusing to run the agent as root: the agent user takes the host UID (0 here); run hac as a regular user")
+		return exitError{2}
+	}
 	dk := d.Docker
 	quiet := docker.IO{Stdout: stderr, Stderr: stderr}
 	cmds := map[string][]string{}

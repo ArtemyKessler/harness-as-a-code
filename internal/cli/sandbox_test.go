@@ -324,6 +324,7 @@ func TestUpSkillNameCollision(t *testing.T) {
 	s.deps.Docker = s.dock
 	s.deps.Home, s.deps.CacheHome = t.TempDir(), t.TempDir()
 	s.deps.Rand, s.deps.Now = rand.Reader, time.Now
+	s.deps.UID, s.deps.GID = 1000, 1000
 	s.deps.Getenv = func(k string) string { return s.env[k] }
 	s.deps.GitIdentity = func(string) (string, string) { return "", "" }
 	code, out, _ := s.run("up")
@@ -474,5 +475,15 @@ func TestDownRemovesSSHEntry(t *testing.T) {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("%s still exists", p)
 		}
+	}
+}
+
+// The agent user takes the host UID; a root host would make the agent root in its container.
+func TestUpRefusesRootHost(t *testing.T) {
+	s := newSbx(t, nil)
+	s.deps.UID = 0
+	code, _, e := s.run("up")
+	if code != 2 || !strings.Contains(e, "as root") || len(s.dock.calls) != 0 {
+		t.Fatalf("code %d: %s\n%v", code, e, s.dock.calls)
 	}
 }
