@@ -1,0 +1,509 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/harnessmcp"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/policy"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/requests"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
+)
+
+// requestsDir and hostLog are where the sandbox files requests and the host journals decisions.
+func requestsDir(dir string) string { return filepath.Join(dir, ".hac", "requests") }
+func hostLog(dir string) string     { return filepath.Join(dir, ".hac", "logs", "host.jsonl") }
+
+func (d Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+func (d Deps) getenv(k string) string {
+	if d.Getenv != nil {
+		return d.Getenv(k)
+	}
+	return os.Getenv(k)
+}
+
+// decider names the human deciding: git user.name, else $USER.
+func (d Deps) decider(dir string) string {
+	if d.GitIdentity != nil {
+		if n, _ := d.GitIdentity(dir); n != "" {
+			return n
+		}
+	}
+	return d.getenv("USER")
+}
+
+// hostEvent appends one host event to .hac/logs/host.jsonl.
+func hostEvent(dir string, d Deps, name, body string, attrs map[string]any) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	res := audit.Resource{Project: sandbox.ProjectName(abs), LocalHash: localHash(dir)}
+	if b, err := os.ReadFile(filepath.Join(dir, lock.FileName)); err == nil {
+		res.LockHash = sha(b)
+	}
+	attrs["hac.event"], attrs["hac.source"] = name, "host"
+	return audit.Append(hostLog(dir), audit.Event{Time: d.now().UTC(), Severity: "INFO", Body: body, Attributes: attrs}, res)
+}
+
+// fail prints a refusal and exits with code 1.
+func fail(stderr io.Writer, format string, a ...any) error {
+	fmt.Fprintf(stderr, "hac: "+format+"\n", a...)
+	return exitError{ExitViolations}
+}
+
+func addRequests(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Writer) {
+	var all, asJSON bool
+	cmd := &cobra.Command{
+		Use: "requests", Short: "Harness change requests filed by agents",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			list, err := requests.Store{Dir: requestsDir(*dir)}.List()
+			if err != nil {
+				return err
+			}
+			var shown []*requests.Request
+			for _, r := range list {
+				if all || r.Status == requests.StatusPending {
+					shown = append(shown, r)
+				}
+			}
+			if asJSON {
+				if shown == nil {
+					shown = []*requests.Request{}
+				}
+				b, _ := json.MarshalIndent(shown, "", "  ")
+				fmt.Fprintln(stdout, string(b))
+				return nil
+			}
+			if len(shown) == 0 {
+				fmt.Fprintln(stdout, "No pending harness change requests.")
+			}
+			for _, r := range shown {
+				fmt.Fprintln(stdout, requests.Sanitize(fmt.Sprintf("%s  %s  %s  %s", r.ID, r.Status, r.Layer, r.Title)))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "include applied and rejected requests")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
+
+	load := func(id string) (*requests.Request, error) {
+		r, err := requests.Store{Dir: requestsDir(*dir)}.Load(id)
+		if err != nil {
+			return nil, fail(stderr, "%v", err)
+		}
+		return r, nil
+	}
+	cmd.AddCommand(&cobra.Command{
+		Use: "show <id>", Short: "Show a request with its file diff and plan", Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			r, err := load(args[0])
+			if err != nil {
+				return err
+			}
+			showRequest(stdout, *dir, d, r)
+			return nil
+		},
+	})
+	var reason string
+	reject := &cobra.Command{
+		Use: "reject <id> --reason <text>", Short: "Reject a request; the agent sees the reason", Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if strings.TrimSpace(reason) == "" {
+				return fmt.Errorf("--reason is required: the agent reads it with request_status")
+			}
+			r, err := load(args[0])
+			if err != nil {
+				return err
+			}
+			by := d.decider(*dir)
+			if err := (requests.Store{Dir: requestsDir(*dir)}).Decide(r.ID, requests.StatusRejected,
+				requests.Decision{At: d.now().UTC(), By: by, Reason: reason}); err != nil {
+				return fail(stderr, "%v", err)
+			}
+			if err := hostEvent(*dir, d, audit.RequestRejected, "harness change request rejected",
+				map[string]any{"hac.request_id": r.ID, "hac.by": by, "hac.reason": reason}); err != nil {
+				fmt.Fprintln(stderr, "warning: journal:", err)
+			}
+			fmt.Fprintf(stdout, "request %s rejected\n", r.ID)
+			return nil
+		},
+	}
+	reject.Flags().StringVar(&reason, "reason", "", "why (shown to the agent)")
+	cmd.AddCommand(reject)
+
+	var yes bool
+	apply := &cobra.Command{
+		Use: "apply <id>", Short: "Apply a request: a branch for the team layer, harness.local.yaml for the personal one",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			r, err := load(args[0])
+			if err != nil {
+				return err
+			}
+			if r.Status != requests.StatusPending {
+				return fail(stderr, "request %s already %s", r.ID, requests.Sanitize(r.Status))
+			}
+			if r.Layer == requests.Personal {
+				return applyPersonal(*dir, d, r, yes, stdout, stderr)
+			}
+			if r.Layer != requests.Team {
+				return fail(stderr, "request %s: unknown layer %q", r.ID, requests.Sanitize(string(r.Layer)))
+			}
+			return applyTeam(*dir, d, r, stdout, stderr)
+		},
+	}
+	apply.Flags().BoolVar(&yes, "yes", false, "apply a personal-layer request without asking")
+	cmd.AddCommand(apply)
+	root.AddCommand(cmd)
+}
+
+func showRequest(w io.Writer, dir string, d Deps, r *requests.Request) {
+	var b strings.Builder
+	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
+	p("request %s  %s\n", r.ID, r.Status)
+	p("title:  %s\nlayer:  %s\n", r.Title, r.Layer)
+	p("agent:  %s (session %s), as stated by the agent\n", r.Agent, r.Session)
+	p("filed:  %s\n", r.FiledAt.UTC().Format(time.RFC3339))
+	if dc := r.Decision; dc != nil {
+		p("decided: %s by %s", dc.At.UTC().Format(time.RFC3339), dc.By)
+		if dc.Reason != "" {
+			p(", reason: %s", dc.Reason)
+		}
+		if dc.Branch != "" {
+			p(", branch %s", dc.Branch)
+		}
+		p("\n")
+	}
+	p("\nwhy:\n%s\n", indent(r.Why))
+	p("\nalternatives tried:\n")
+	for _, a := range r.Alternatives {
+		p("  - %s\n", a)
+	}
+	c := r.Checklist
+	p("\nchecklist:\n  necessary:    %s\n  duration:     %s\n  permissions:  %s\n  network:      %s\n  secrets:      %s\n  context:      %s\n  risks:        %s\n  verification: %s\n",
+		c.Necessary, c.Duration, c.Permissions, c.Network, c.Secrets, c.Context, c.Risks, c.Verification)
+	p("\nchanges:\n")
+	fsys := os.DirFS(dir)
+	if root, err := os.OpenRoot(dir); err == nil {
+		fsys = root.FS()
+	}
+	for _, ch := range r.Changes {
+		if err := requests.AllowedPath(r.Layer, ch.Path); err != nil {
+			p("!! %s: %v (apply will refuse)\n", ch.Path, err)
+		}
+		old, _ := fs.ReadFile(fsys, ch.Path)
+		if ch.Delete {
+			b.WriteString(unifiedDiff(ch.Path, string(old), "", true, 2000))
+		} else {
+			b.WriteString(unifiedDiff(ch.Path, string(old), ch.Content, false, 2000))
+		}
+	}
+	p("\nplan (environment after apply):\n%s", planAfter(dir, d, fsys, r))
+	io.WriteString(w, requests.Sanitize(b.String()))
+}
+
+func indent(s string) string {
+	return "  " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n  ")
+}
+
+// planAfter is the plan of the declaration with the request applied against the current one.
+func planAfter(dir string, d Deps, fsys fs.FS, r *requests.Request) string {
+	var b bytes.Buffer
+	curR, _, err := policy.Resolve(fsys)
+	if err != nil {
+		return "current declaration does not load: " + err.Error() + "\n"
+	}
+	over := harnessmcp.Overlay(fsys, r.Changes)
+	newR, vs, err := policy.Resolve(over)
+	if err != nil {
+		return "proposed declaration does not load: " + err.Error() + "\n"
+	}
+	for _, v := range vs {
+		fmt.Fprintln(&b, "violation:", v.String())
+	}
+	l, _ := readLock(dir)
+	if l == nil {
+		l = &lock.Lock{}
+	} else if lvs, _ := lock.Verify(newR, over, l, d.HacVersion); len(lvs) > 0 {
+		fmt.Fprintln(&b, "harness.lock must be regenerated after apply (hac lock)")
+	}
+	_, oldSnap, err := build(curR, fsys, l)
+	if err != nil {
+		return "current declaration does not render: " + err.Error() + "\n"
+	}
+	_, newSnap, err := build(newR, over, l)
+	if err != nil {
+		return "proposed declaration does not render: " + err.Error() + "\n"
+	}
+	plan.FormatText(&b, plan.Diff(oldSnap, newSnap), newSnap)
+	return b.String()
+}
+
+// unifiedDiff is a line diff (LCS) with 3 lines of context, at most max output lines.
+func unifiedDiff(path, old, new string, deleted bool, max int) string {
+	split := func(s string) []string {
+		if s == "" {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	}
+	a, b := split(old), split(new)
+	var out []string
+	to := "b/" + path
+	if deleted {
+		to = "/dev/null"
+	}
+	out = append(out, "--- a/"+path, "+++ "+to)
+	ops := diffLines(a, b)
+	const ctx = 3
+	for i := 0; i < len(ops); i++ {
+		if ops[i].kind != ' ' {
+			continue
+		}
+		// keep context lines next to a change, collapse the rest
+		near := false
+		for j := max0(i-ctx, 0); j <= i+ctx && j < len(ops); j++ {
+			if ops[j].kind != ' ' {
+				near = true
+				break
+			}
+		}
+		if !near {
+			ops[i].kind = '.'
+		}
+	}
+	for i := 0; i < len(ops); i++ {
+		if ops[i].kind == '.' {
+			n := 0
+			for i < len(ops) && ops[i].kind == '.' {
+				n, i = n+1, i+1
+			}
+			i--
+			out = append(out, fmt.Sprintf("@@ %d unchanged lines @@", n))
+			continue
+		}
+		out = append(out, string(ops[i].kind)+ops[i].text)
+	}
+	if len(out) > max {
+		rest := len(out) - max
+		out = append(out[:max], fmt.Sprintf("… %d more lines", rest))
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func max0(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+type diffOp struct {
+	kind byte // ' ', '-', '+'
+	text string
+}
+
+// diffLines computes an LCS edit script; large inputs fall back to remove-all/add-all.
+func diffLines(a, b []string) []diffOp {
+	var ops []diffOp
+	if len(a)*len(b) > 4_000_000 {
+		for _, l := range a {
+			ops = append(ops, diffOp{'-', l})
+		}
+		for _, l := range b {
+			ops = append(ops, diffOp{'+', l})
+		}
+		return ops
+	}
+	n, m := len(a), len(b)
+	lcs := make([][]int32, n+1)
+	for i := range lcs {
+		lcs[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				lcs[i][j] = lcs[i+1][j+1] + 1
+			} else if lcs[i+1][j] >= lcs[i][j+1] {
+				lcs[i][j] = lcs[i+1][j]
+			} else {
+				lcs[i][j] = lcs[i][j+1]
+			}
+		}
+	}
+	i, j := 0, 0
+	for i < n && j < m {
+		switch {
+		case a[i] == b[j]:
+			ops = append(ops, diffOp{' ', a[i]})
+			i, j = i+1, j+1
+		case lcs[i+1][j] >= lcs[i][j+1]:
+			ops = append(ops, diffOp{'-', a[i]})
+			i++
+		default:
+			ops = append(ops, diffOp{'+', b[j]})
+			j++
+		}
+	}
+	for ; i < n; i++ {
+		ops = append(ops, diffOp{'-', a[i]})
+	}
+	for ; j < m; j++ {
+		ops = append(ops, diffOp{'+', b[j]})
+	}
+	return ops
+}
+
+// gitCmd runs git in dir with extra env and optional stdin.
+func gitCmd(dir string, env []string, stdin string, args ...string) (string, error) {
+	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	c.Env = append(os.Environ(), env...)
+	if stdin != "" {
+		c.Stdin = strings.NewReader(stdin)
+	}
+	var out, errb bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errb
+	if err := c.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// checkPaths re-checks a request on the host: allowed paths, no symlink on the way
+// in the working copy or in HEAD's tree.
+func checkPaths(dir string, r *requests.Request) error {
+	var bad []string
+	for _, c := range r.Changes {
+		if err := requests.AllowedPath(r.Layer, c.Path); err != nil {
+			bad = append(bad, fmt.Sprintf("%s: %v", c.Path, err))
+			continue
+		}
+		parts := strings.Split(c.Path, "/")
+		for i := range parts {
+			sub := strings.Join(parts[:i+1], "/")
+			if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(sub))); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+				bad = append(bad, fmt.Sprintf("%s: %s is a symlink", c.Path, sub))
+				break
+			}
+			if r.Layer == requests.Team {
+				if out, err := gitCmd(dir, nil, "", "ls-tree", "HEAD", "--", sub); err == nil && strings.HasPrefix(out, "120000 ") {
+					bad = append(bad, fmt.Sprintf("%s: %s is a symlink in HEAD", c.Path, sub))
+					break
+				}
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return errors.New("request refused:\n  " + requests.Sanitize(strings.Join(bad, "\n  ")))
+	}
+	return nil
+}
+
+// commitMessage carries the request so the PR reviewer sees the agent's case.
+func commitMessage(r *requests.Request) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "harness: %s\n\n%s\n\nAlternatives tried:\n", oneLine(r.Title), strings.TrimSpace(r.Why))
+	for _, a := range r.Alternatives {
+		fmt.Fprintf(&b, "- %s\n", a)
+	}
+	c := r.Checklist
+	fmt.Fprintf(&b, "\nChecklist:\n- necessary: %s\n- duration: %s\n- permissions: %s\n- network: %s\n- secrets: %s\n- context: %s\n- risks: %s\n- verification: %s\n",
+		c.Necessary, c.Duration, c.Permissions, c.Network, c.Secrets, c.Context, c.Risks, c.Verification)
+	fmt.Fprintf(&b, "\nFiled by %s (session %s), as stated by the agent.\n\nHarness-Request: %s\n", r.Agent, r.Session, r.ID)
+	return requests.Sanitize(b.String())
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// applyTeam commits the request on a new branch harness/req-<id> from HEAD with git
+// plumbing: the working copy, the index and the current branch are not touched.
+func applyTeam(dir string, d Deps, r *requests.Request, stdout, stderr io.Writer) error {
+	if err := checkPaths(dir, r); err != nil {
+		return fail(stderr, "%v", err)
+	}
+	head, err := gitCmd(dir, nil, "", "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fail(stderr, "%v", err)
+	}
+	branch := "harness/req-" + r.ID
+	if _, err := gitCmd(dir, nil, "", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		return fail(stderr, "branch %s already exists", branch)
+	}
+	tmp, err := os.MkdirTemp("", "hac-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	if _, err := gitCmd(dir, env, "", "read-tree", head); err != nil {
+		return fail(stderr, "%v", err)
+	}
+	for _, c := range r.Changes {
+		if c.Delete {
+			if _, err := gitCmd(dir, env, "", "update-index", "--force-remove", "--", c.Path); err != nil {
+				return fail(stderr, "%v", err)
+			}
+			continue
+		}
+		f := filepath.Join(tmp, "blob")
+		if err := os.WriteFile(f, []byte(c.Content), 0o600); err != nil {
+			return err
+		}
+		sha, err := gitCmd(dir, env, "", "hash-object", "-w", "--no-filters", "--", f)
+		if err != nil {
+			return fail(stderr, "%v", err)
+		}
+		if _, err := gitCmd(dir, env, "", "update-index", "--add", "--cacheinfo", "100644,"+sha+","+c.Path); err != nil {
+			return fail(stderr, "%v", err)
+		}
+	}
+	tree, err := gitCmd(dir, env, "", "write-tree")
+	if err != nil {
+		return fail(stderr, "%v", err)
+	}
+	commit, err := gitCmd(dir, env, commitMessage(r), "commit-tree", tree, "-p", head, "-F", "-")
+	if err != nil {
+		return fail(stderr, "%v", err)
+	}
+	if _, err := gitCmd(dir, nil, "", "update-ref", "-m", "hac requests apply "+r.ID, "refs/heads/"+branch, commit, ""); err != nil {
+		return fail(stderr, "%v", err)
+	}
+	by := d.decider(dir)
+	if err := (requests.Store{Dir: requestsDir(dir)}).Decide(r.ID, requests.StatusApplied,
+		requests.Decision{At: d.now().UTC(), By: by, Branch: branch}); err != nil {
+		return fail(stderr, "branch %s created, but recording the decision failed: %v", branch, err)
+	}
+	if err := hostEvent(dir, d, audit.RequestApplied, "harness change request applied",
+		map[string]any{"hac.request_id": r.ID, "hac.by": by, "hac.branch": branch, "hac.layer": string(r.Layer)}); err != nil {
+		fmt.Fprintln(stderr, "warning: journal:", err)
+	}
+	fmt.Fprintf(stdout, "branch %s created; review: git switch %s && hac lock && hac plan; then push and open a PR\n", branch, branch)
+	return nil
+}
+
+// applyPersonal is implemented with Task 8.
+func applyPersonal(dir string, d Deps, r *requests.Request, yes bool, stdout, stderr io.Writer) error {
+	return fail(stderr, "personal-layer requests are not supported yet")
+}
