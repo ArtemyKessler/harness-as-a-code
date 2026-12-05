@@ -144,6 +144,10 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 			r.Origin["instruction:"+p] = LayerLocal
 		}
 		for _, p := range local.Expanded.Skills {
+			if r.Origin["skill:"+p] == LayerTeam {
+				add("local.override", "skills", fmt.Sprintf("%s is already declared by the team layer", p))
+				continue
+			}
 			r.Expanded.Skills = append(r.Expanded.Skills, p)
 			r.Origin["skill:"+p] = LayerLocal
 		}

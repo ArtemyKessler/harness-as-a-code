@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
@@ -30,6 +31,7 @@ type Snapshot struct {
 	Local      []string            `json:"local"`   // change keys that come from the personal layer
 	Files      map[string]string   `json:"files"`   // "<agent>:<path>" → sha256 hex
 	Warnings   []render.Warning    `json:"warnings"`
+	Pins       map[string]string   `json:"pins"` // from harness.lock: "agent:<a>", "image:<key>", "skill:<entry>"
 }
 
 type ContextItem struct {
@@ -41,7 +43,8 @@ type ContextItem struct {
 func tokens(bytes int) int { return (bytes + 3) / 4 }
 
 // Build summarizes r and its rendered files. files is keyed by agent name.
-func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.Warning, fsys fs.FS) Snapshot {
+// l may be nil when there is no harness.lock yet.
+func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.Warning, fsys fs.FS, l *lock.Lock) Snapshot {
 	e := r.Effective
 	s := Snapshot{
 		Agents:     map[string]string{},
@@ -134,9 +137,28 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 			s.Files[agent+":"+p] = hex.EncodeToString(sum[:])
 		}
 	}
+	s.Pins = Pins(l)
 	slices.Sort(s.Local)
 	s.Local = slices.Compact(s.Local)
 	return s
+}
+
+// Pins flattens the exact versions, digests and commits of a lock.
+func Pins(l *lock.Lock) map[string]string {
+	p := map[string]string{}
+	if l == nil {
+		return p
+	}
+	for a, pin := range l.Agents {
+		p["agent:"+a] = pin.Package + "@" + pin.Version
+	}
+	for k, pin := range l.Images {
+		p["image:"+k] = pin.Digest
+	}
+	for k, pin := range l.Skills {
+		p["skill:"+k] = pin.Commit + " " + pin.SHA256
+	}
+	return p
 }
 
 // size returns the byte size of a file, or the total size of files under a directory.
@@ -206,6 +228,9 @@ func flatten(s Snapshot) map[string]string {
 	}
 	for k, v := range s.Files {
 		m["file:"+k] = v
+	}
+	for k, v := range s.Pins {
+		m["pin:"+k] = v
 	}
 	return m
 }
