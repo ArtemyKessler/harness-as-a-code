@@ -110,3 +110,24 @@ func TestUnprotectedSource(t *testing.T) {
 		t.Fatalf("false positive: %v", ok)
 	}
 }
+
+func TestLocalUnpinnedImage(t *testing.T) {
+	for img, want := range map[string]bool{
+		"x:latest":                            true,
+		"x@sha256:" + strings.Repeat("a", 64): false,
+	} {
+		fsys := fstest.MapFS{
+			"harness.yaml":       {Data: []byte("version: 1\n")},
+			"harness.local.yaml": {Data: []byte("version: 1\nmcp:\n  m: { image: \"" + img + "\", network: [] }\n")},
+		}
+		team, _ := spec.Load(fsys, "harness.yaml")
+		local, err := spec.Load(fsys, "harness.local.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := spec.Merge(team, local)
+		if got := has(Check(r, fsys), "local.unpinned", "mcp.m.image"); got != want {
+			t.Errorf("%s: got %v", img, got)
+		}
+	}
+}

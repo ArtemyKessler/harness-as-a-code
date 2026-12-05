@@ -15,6 +15,8 @@ import (
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
+var pinnedImage = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
 var wildcardExec = regexp.MustCompile(`^Bash$|^Bash\([^)]*[*?][^)]*\)$`)
 
 // protected reports whether a repository path is read-only for the agent (render.ProtectedPaths).
@@ -46,6 +48,12 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 	for _, n := range names {
 		if e.MCP[n].Network == nil {
 			add("policy.mcp-network", "mcp."+n+".network", "network must be declared explicitly (use [] for none)")
+		}
+	}
+	for _, n := range names {
+		m := e.MCP[n]
+		if r.Origin["mcp."+n] == spec.LayerLocal && m.Image != "" && !pinnedImage.MatchString(m.Image) {
+			add("local.unpinned", "mcp."+n+".image", "personal MCP images are not locked: pin them as image@sha256:<digest>")
 		}
 	}
 	for _, h := range e.Network.Registries {
