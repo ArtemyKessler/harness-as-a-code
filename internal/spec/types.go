@@ -1,0 +1,65 @@
+// Package spec defines the harness declaration model and loads it from harness.yaml.
+package spec
+
+// Harness is one layer of the declaration (harness.yaml or harness.local.yaml).
+type Harness struct {
+	Version      int                     `yaml:"version"`
+	Agents       map[string]Agent        `yaml:"agents"`
+	Runtime      Runtime                 `yaml:"runtime"`
+	Instructions []string                `yaml:"instructions"`
+	Skills       []string                `yaml:"skills"`
+	MCP          map[string]MCP          `yaml:"mcp"`
+	Hooks        Hooks                   `yaml:"hooks"`
+	Permissions  Permissions             `yaml:"permissions"`
+	Network      Network                 `yaml:"network"`
+	Model        map[string]string       `yaml:"model"`
+	Volumes      []string                `yaml:"volumes"`
+	Autonomy     string                  `yaml:"autonomy"`
+	Secrets      map[string]SecretSource `yaml:"secrets"`
+}
+
+// Agent pins a supported agent CLI. Keys of Harness.Agents: "claude-code", "codex".
+type Agent struct {
+	Version string `yaml:"version"`
+}
+
+type Runtime struct {
+	Backend string `yaml:"backend"`
+	Base    string `yaml:"base"`
+}
+
+// MCP is an MCP server run in its own container. Exactly one of Image or Command is set.
+type MCP struct {
+	Image   string    `yaml:"image"`
+	Command string    `yaml:"command"`
+	Secrets []string  `yaml:"secrets"`
+	Network *[]string `yaml:"network"` // nil = not declared
+	Mounts  []string  `yaml:"mounts"`
+}
+
+type Hooks struct {
+	PreTool []HookRule `yaml:"pre_tool"`
+}
+
+type HookRule struct {
+	Match string `yaml:"match"`
+	Run   string `yaml:"run"`
+}
+
+type Permissions struct {
+	Allow []string `yaml:"allow"`
+	Deny  []string `yaml:"deny"`
+}
+
+type Network struct {
+	Egress     []string `yaml:"egress"`
+	Registries []string `yaml:"registries"`
+}
+
+type SecretSource struct {
+	Env  string `yaml:"env"`
+	File string `yaml:"file"`
+}
+
+// SupportedAgents lists agent keys hac can render.
+var SupportedAgents = []string{"claude-code", "codex"}
