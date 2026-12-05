@@ -1,0 +1,88 @@
+package policy
+
+import (
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
+)
+
+func check(t *testing.T, files map[string]string) []spec.Violation {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	for k, v := range files {
+		fsys[k] = &fstest.MapFile{Data: []byte(v)}
+	}
+	lr, err := spec.Load(fsys, "harness.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, vs := spec.Merge(lr, nil)
+	if len(vs) != 0 {
+		t.Fatal(vs)
+	}
+	return Check(r, fsys)
+}
+
+func has(vs []spec.Violation, rule, path string) bool {
+	for _, v := range vs {
+		if v.Rule == rule && (path == "" || v.Path == path) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWildcardExec(t *testing.T) {
+	for allow, want := range map[string]bool{
+		"Bash(npm test)":   false,
+		"Bash(python:*)":   true,
+		"Bash(*)":          true,
+		"Bash(npm run *)":  true,
+		"mcp__github__get": false,
+	} {
+		vs := check(t, map[string]string{"harness.yaml": "version: 1\npermissions: { allow: [\"" + allow + "\"] }\n"})
+		if got := has(vs, "policy.wildcard-exec", ""); got != want {
+			t.Errorf("%s: got %v want %v (%v)", allow, got, want, vs)
+		}
+	}
+}
+
+func TestMCPNetworkDeclared(t *testing.T) {
+	ok := check(t, map[string]string{"harness.yaml": "version: 1\nmcp:\n  a: { image: \"x@sha256:1\", network: [] }\n"})
+	if has(ok, "policy.mcp-network", "") {
+		t.Fatalf("empty network flagged: %v", ok)
+	}
+	bad := check(t, map[string]string{"harness.yaml": "version: 1\nmcp:\n  a: { image: \"x@sha256:1\" }\n"})
+	if !has(bad, "policy.mcp-network", "mcp.a.network") {
+		t.Fatalf("missing network not flagged: %v", bad)
+	}
+}
+
+func TestSecretLiteral(t *testing.T) {
+	tok := "ghp_" + strings.Repeat("a", 36)
+	vs := check(t, map[string]string{"harness.yaml": "version: 1\n", "harness/rules/a.md": "token " + tok + "\n"})
+	if !has(vs, "policy.secret-literal", "harness/rules/a.md") {
+		t.Fatalf("secret not flagged: %v", vs)
+	}
+	clean := check(t, map[string]string{"harness.yaml": "version: 1\n", "harness/rules/a.md": "ghp_short\n"})
+	if has(clean, "policy.secret-literal", "") {
+		t.Fatalf("false positive: %v", clean)
+	}
+	inYAML := check(t, map[string]string{"harness.yaml": "version: 1\n# sk-ant-" + strings.Repeat("x", 30) + "\n"})
+	if !has(inYAML, "policy.secret-literal", "harness.yaml") {
+		t.Fatalf("secret in yaml not flagged: %v", inYAML)
+	}
+}
+
+func TestRegistryInEgress(t *testing.T) {
+	vs := check(t, map[string]string{"harness.yaml": "version: 1\nnetwork: { egress: [registry.npmjs.org], registries: [registry.npmjs.org] }\n"})
+	if !has(vs, "policy.registry-in-egress", "") {
+		t.Fatalf("not flagged: %v", vs)
+	}
+	ok := check(t, map[string]string{"harness.yaml": "version: 1\nnetwork: { egress: [api.anthropic.com], registries: [registry.npmjs.org] }\n"})
+	if has(ok, "policy.registry-in-egress", "") {
+		t.Fatalf("false positive: %v", ok)
+	}
+}
