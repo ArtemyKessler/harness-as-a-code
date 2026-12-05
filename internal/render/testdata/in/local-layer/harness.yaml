@@ -1,0 +1,4 @@
+version: 1
+agents: { claude-code: { version: "2.x" }, codex: { version: "0.x" } }
+mcp:
+  github: { image: "ghcr.io/x@sha256:1", network: [api.github.com] }

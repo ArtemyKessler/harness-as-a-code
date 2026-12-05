@@ -1,0 +1,31 @@
+version: 1
+agents:
+  claude-code: { version: "2.x" }
+  codex:       { version: "0.x" }
+runtime: { backend: compose, base: ./harness/Dockerfile }
+instructions:
+  - ./AGENTS.md
+  - ./harness/rules/*.md
+skills:
+  - ./harness/skills/*
+  - git+https://github.com/acme/team-skills@v1.4
+mcp:
+  github:
+    image: ghcr.io/github/github-mcp-server@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    secrets: [GITHUB_TOKEN]
+    network: [api.github.com]
+  postgres:
+    command: ./harness/tools/pg-mcp
+    network: [db.internal:5432]
+hooks:
+  pre_tool:
+    - match: Bash
+      run: ./harness/hooks/block-dangerous.sh
+permissions:
+  allow: ["Bash(npm test)", "Bash(npm run lint)"]
+  deny:  ["Bash(curl:*)", "Read(./.env*)"]
+network:
+  egress: [api.anthropic.com, api.openai.com]
+  registries: [registry.npmjs.org]
+model: { claude-code: claude-opus-5-5, codex: gpt-5.5-codex }
+volumes: [node_modules]

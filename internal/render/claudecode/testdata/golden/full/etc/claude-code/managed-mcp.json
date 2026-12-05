@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "http://mcp-github:8080/mcp"
+    },
+    "postgres": {
+      "type": "http",
+      "url": "http://mcp-postgres:8080/mcp"
+    }
+  }
+}
