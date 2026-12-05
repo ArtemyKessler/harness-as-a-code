@@ -208,7 +208,8 @@ func Compose(in Inputs) ([]byte, error) {
 		env[incontainer.VolumesEnv] = strings.Join(targets, ":")
 	}
 	vols = append(vols, m{"type": "volume", "source": "ssh", "target": "/var/lib/hac-ssh"},
-		bind(path.Join(in.StateDir, "ssh", "authorized_keys"), "/etc/hac/authorized_keys", true))
+		bind(path.Join(in.StateDir, "ssh", "authorized_keys"), "/etc/hac/authorized_keys", true),
+		bind(path.Join(in.StateDir, "baseline.json"), incontainer.BaselineFile, true))
 	if in.Registries {
 		vols = append(vols, bind(path.Join(in.StateDir, "pki", "ca.crt"), incontainer.CACert, true))
 		env["NODE_EXTRA_CA_CERTS"] = incontainer.CACert

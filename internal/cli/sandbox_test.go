@@ -27,11 +27,15 @@ type fakeDocker struct {
 	ps     string // answer to compose ps
 	code   int    // exit code of exec'd commands
 	server string // docker server version ("" → 29.0.0)
+	onRun  func(cmd string)
 }
 
 func (f *fakeDocker) Run(_ context.Context, _ docker.IO, args ...string) error {
 	c := strings.Join(args, " ")
 	f.calls = append(f.calls, c)
+	if f.onRun != nil {
+		f.onRun(c)
+	}
 	if f.failOn != "" && strings.Contains(c, f.failOn) {
 		return fmt.Errorf("docker failed: %s", f.failOn)
 	}
@@ -618,5 +622,21 @@ func TestUpProtectsGitRepoFiles(t *testing.T) {
 				t.Errorf("edit of %s not caught: %d %s", c.file, code, out)
 			}
 		})
+	}
+}
+
+// The baseline is bind-mounted into the agent, so it must exist before the containers start
+// (Docker would create a directory in its place).
+func TestUpWritesBaselineBeforeStart(t *testing.T) {
+	s := newSbx(t, nil)
+	seen := false
+	s.dock.onRun = func(c string) {
+		if strings.Contains(c, "up -d") {
+			_, err := os.Stat(filepath.Join(s.state, "baseline.json"))
+			seen = err == nil
+		}
+	}
+	if code, _, e := s.run("up"); code != 0 || !seen {
+		t.Fatalf("code %d, baseline present at start: %v %s", code, seen, e)
 	}
 }

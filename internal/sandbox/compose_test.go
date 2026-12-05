@@ -285,3 +285,10 @@ func TestComposeWorktreeNoPrune(t *testing.T) {
 		t.Errorf("env %v", env)
 	}
 }
+
+// Review I3: the agent-exec wrapper checks new harness files against the accepted baseline.
+func TestComposeAgentSeesBaseline(t *testing.T) {
+	if g := agentMounts(t, fullIn)["/etc/hac/baseline.json"]; g.Source != "/state/baseline.json" || !g.RO {
+		t.Fatalf("%+v", g)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 )
 
 // addInContainerUnix registers the hidden in-container commands that need unix APIs.
@@ -29,6 +30,9 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 		DisableFlagParsing: true,
 		Short:              "Run an agent CLI under the one-agent lock",
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := incontainer.CheckHarness(os.DirFS(render.Workspace), incontainer.BaselineFile, incontainer.WorkspaceVolumes()); err != nil {
+				return err
+			}
 			return incontainer.AgentExec("/run/hac/agent.lock", "/usr/local/lib/hac/real", args[0], args[1:])
 		},
 	})

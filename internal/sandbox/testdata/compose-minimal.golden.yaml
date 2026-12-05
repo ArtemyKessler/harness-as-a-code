@@ -96,6 +96,10 @@ services:
               source: /state/ssh/authorized_keys
               target: /etc/hac/authorized_keys
               type: bind
+            - read_only: true
+              source: /state/baseline.json
+              target: /etc/hac/baseline.json
+              type: bind
     egress-agent:
         cap_drop:
             - ALL

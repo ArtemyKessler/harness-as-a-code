@@ -457,6 +457,14 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		}
 	}
 
+	// accepted (no changes, or --accept-changes); the agent's wrapper checks against it too
+	if err := os.MkdirAll(p.state, 0o700); err != nil {
+		return step("state", err)
+	}
+	if err := writeAtomic(filepath.Join(p.state, baselineFile), render.JSON(pr.baseline)); err != nil {
+		return step("state", err)
+	}
+
 	// From here on the mounted inputs (render, secrets, PKI) are being replaced under a possibly
 	// running sandbox. If up fails part way, stop the sandbox rather than leave it running on
 	// half-replaced inputs (review C2): fail closed.
@@ -565,9 +573,6 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		return step("ssh", err)
 	}
 
-	if err := writeAtomic(filepath.Join(p.state, baselineFile), render.JSON(pr.baseline)); err != nil {
-		return step("state", err)
-	}
 	st := State{Project: p.project, LockHash: sha(pr.lockBytes), ComposeHash: sha(pr.gen[".hac/compose.yaml"]),
 		Baseline: pr.baseline, LocalBuild: pr.localBuild, SSHPort: port, ImageCommands: cmds}
 	if err := writeAtomic(filepath.Join(p.state, "state.json"), render.JSON(st)); err != nil {

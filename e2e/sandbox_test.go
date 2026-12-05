@@ -438,6 +438,9 @@ func TestHarnessReadOnly(t *testing.T) {
 			t.Errorf("%s: %d %q", script, code, errOut)
 		}
 	}
+	if code, _, errOut := e.agent("mv /workspace/.git /workspace/.git-old"); code == 0 {
+		t.Errorf(".git could be renamed (agent could swap in its own git config): %q", errOut)
+	}
 	if code, out, errOut := e.agent("git commit -q --allow-empty -m t && git log -1 --format='%an <%ae>'"); code != 0 || strings.TrimSpace(out) != "E2E Dev <dev@e2e.test>" {
 		t.Errorf("commit: %d %q %q", code, out, errOut)
 	}
@@ -465,11 +468,19 @@ func TestDrift(t *testing.T) {
 	if code, out, errOut := e.hac("run", "claude-code", "--", "--version"); code != 1 {
 		t.Errorf("run on drift: %d %q %q", code, out, errOut)
 	}
+	// sessions that bypass hac run (ssh, IDE terminal) are stopped by the in-sandbox wrapper
+	if code, out, errOut := e.hac("exec", "--", "claude", "--version"); code == 0 || !strings.Contains(errOut, "not reviewed") {
+		t.Errorf("wrapper started the agent on unreviewed harness: %d %q %q", code, out, errOut)
+	}
 	if code, out, errOut := e.hac(e.upArgs("--accept-changes")...); code != 0 {
 		t.Fatalf("up --accept-changes: %d\n%s%s", code, out, errOut)
 	}
 	if code, out, errOut := e.hac("drift"); code != 0 {
 		t.Errorf("drift after accept: %d\n%s%s", code, out, errOut)
+	}
+	// re-up recreates the agent with its managed config still mounted (review C2)
+	if code, out, errOut := e.agent("test -s /etc/claude-code/managed-settings.json && claude --version"); code != 0 {
+		t.Errorf("after re-up: %d %q %q", code, out, errOut)
 	}
 }
 
