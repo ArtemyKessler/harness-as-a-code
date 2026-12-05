@@ -2,13 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 )
 
-const okYAML = "version: 1\nagents: { claude-code: { version: \"2.x\" }, codex: { version: \"0.x\" } }\nmcp:\n  github: { image: \"ghcr.io/x@sha256:1\", network: [api.github.com] }\npermissions: { allow: [\"Bash(npm test)\"] }\nnetwork: { egress: [api.anthropic.com] }\n"
+const okYAML = "version: 1\nagents: { claude-code: { version: \"2.x\" }, codex: { version: \"0.x\" } }\nmcp:\n  github: { image: \"ghcr.io/x@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", network: [api.github.com] }\npermissions: { allow: [\"Bash(npm test)\"] }\nnetwork: { egress: [api.anthropic.com] }\n"
 
 func repo(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -25,14 +29,39 @@ func repo(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+// fakeDeps resolve without network: agents to fixed versions, any image to one digest.
+func fakeDeps() Deps {
+	return Deps{HacVersion: "v0.1.0", Resolvers: lock.Resolvers{
+		Versions: func(pkg string) ([]string, error) {
+			if failVersions {
+				return nil, fmt.Errorf("registry unreachable")
+			}
+			return []string{"0.9.1", "2.3.0"}, nil
+		},
+		Digest: func(string) (string, error) { return "sha256:" + strings.Repeat("a", 64), nil },
+		Git:    func(string, string) (string, fs.FS, error) { return "", nil, fmt.Errorf("no git in tests") },
+	}}
+}
+
+var failVersions bool
+
 func run(args ...string) (int, string, string) {
 	var o, e bytes.Buffer
-	code := Run(args, &o, &e)
+	code := RunWith(args, &o, &e, fakeDeps())
 	return code, o.String(), e.String()
 }
 
+func locked(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := repo(t, files)
+	if code, out, e := run("-C", dir, "lock"); code != 0 {
+		t.Fatalf("lock: code=%d out=%s err=%s", code, out, e)
+	}
+	return dir
+}
+
 func TestValidateOK(t *testing.T) {
-	dir := repo(t, map[string]string{"harness.yaml": okYAML})
+	dir := locked(t, map[string]string{"harness.yaml": okYAML})
 	code, out, errOut := run("-C", dir, "validate")
 	if code != 0 || out != "" {
 		t.Fatalf("code=%d out=%q err=%q", code, out, errOut)
@@ -108,8 +137,11 @@ func TestInitCreatesGuards(t *testing.T) {
 	if !strings.Contains(string(gi), ".hac/") || !strings.Contains(string(gi), "harness.local.yaml") {
 		t.Fatalf(".gitignore = %q", gi)
 	}
-	if code, _, _ := run("-C", dir, "validate"); code != 0 {
-		t.Fatalf("validate after init: %d", code)
+	if code, out, e := run("-C", dir, "lock"); code != 0 {
+		t.Fatalf("lock after init: %d %s %s", code, out, e)
+	}
+	if code, out, _ := run("-C", dir, "validate"); code != 0 {
+		t.Fatalf("validate after init: %d %s", code, out)
 	}
 	if code, _, _ := run("-C", dir, "init"); code != 2 {
 		t.Fatalf("second init: %d", code)
@@ -137,6 +169,86 @@ func TestSymlinkOutsideRepoRejected(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "AGENTS.md")); err != nil {
 		t.Skip(err)
 	}
+	if code, _, _ := run("-C", dir, "validate"); code != 2 {
+		t.Fatalf("code=%d", code)
+	}
+}
+
+func TestLockCreatesFile(t *testing.T) {
+	dir := locked(t, map[string]string{"harness.yaml": okYAML})
+	first, err := os.ReadFile(filepath.Join(dir, "harness.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := run("-C", dir, "lock"); code != 0 {
+		t.Fatal("second lock failed")
+	}
+	second, _ := os.ReadFile(filepath.Join(dir, "harness.lock"))
+	if !bytes.Equal(first, second) {
+		t.Fatal("lock not idempotent")
+	}
+}
+
+func TestValidateWithoutLock(t *testing.T) {
+	dir := repo(t, map[string]string{"harness.yaml": okYAML})
+	code, out, _ := run("-C", dir, "validate")
+	if code != 1 || !strings.Contains(out, "lock.absent") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestValidateHashMismatch(t *testing.T) {
+	dir := locked(t, map[string]string{
+		"harness.yaml":       okYAML + "hooks:\n  pre_tool: [{ match: Bash, run: harness/hooks/h.sh }]\n",
+		"harness/hooks/h.sh": "#!/bin/sh\n",
+	})
+	_ = os.WriteFile(filepath.Join(dir, "harness/hooks/h.sh"), []byte("#!/bin/sh\nevil\n"), 0o644)
+	code, out, _ := run("-C", dir, "validate")
+	if code != 1 || !strings.Contains(out, "lock.hash-mismatch") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestLockNoMatchingVersion(t *testing.T) {
+	dir := locked(t, map[string]string{"harness.yaml": okYAML})
+	before, _ := os.ReadFile(filepath.Join(dir, "harness.lock"))
+	y, _ := os.ReadFile(filepath.Join(dir, "harness.yaml"))
+	_ = os.WriteFile(filepath.Join(dir, "harness.yaml"), bytes.Replace(y, []byte(`codex: { version: "0.x" }`), []byte(`codex: { version: "99.x" }`), 1), 0o644)
+	code, _, e := run("-C", dir, "lock")
+	if code != 2 || !strings.Contains(e, "99.x") {
+		t.Fatalf("code=%d err=%q", code, e)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "harness.lock"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("lock changed on failure")
+	}
+}
+
+func TestLockResolverDown(t *testing.T) {
+	dir := repo(t, map[string]string{"harness.yaml": okYAML, "harness.lock": "keep"})
+	failVersions = true
+	defer func() { failVersions = false }()
+	code, _, _ := run("-C", dir, "lock", "--upgrade")
+	if code != 2 {
+		t.Fatalf("code=%d", code)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "harness.lock")); string(b) != "keep" {
+		t.Fatal("lock file touched")
+	}
+}
+
+func TestPlanShowsPins(t *testing.T) {
+	dir := locked(t, map[string]string{"harness.yaml": okYAML})
+	empty := filepath.Join(t.TempDir(), "s.json")
+	_ = os.WriteFile(empty, []byte("{}"), 0o644)
+	code, out, _ := run("-C", dir, "plan", "--against", empty)
+	if code != 0 || !strings.Contains(out, "+ pin:agent:codex = 0.9.1") {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+}
+
+func TestValidateCorruptLock(t *testing.T) {
+	dir := repo(t, map[string]string{"harness.yaml": okYAML, "harness.lock": "{not json"})
 	if code, _, _ := run("-C", dir, "validate"); code != 2 {
 		t.Fatalf("code=%d", code)
 	}

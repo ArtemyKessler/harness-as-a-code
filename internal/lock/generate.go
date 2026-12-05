@@ -68,6 +68,9 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		switch {
 		case strings.Contains(m.Image, "@sha256:"):
 			pin.Digest = m.Image[strings.LastIndex(m.Image, "@")+1:]
+			if !digestRe.MatchString(pin.Digest) {
+				return nil, fmt.Errorf("mcp.%s image %s: malformed sha256 digest", name, m.Image)
+			}
 		case !opt.Upgrade && prev.Images[key].Ref == m.Image && prev.Images[key].Digest != "":
 			pin.Digest = prev.Images[key].Digest
 		default:

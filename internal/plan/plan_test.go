@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/rendertest"
 )
@@ -14,7 +15,7 @@ func snap(t *testing.T, c string) Snapshot {
 	t.Helper()
 	r, fsys := rendertest.Resolve(t, filepath.Join("..", "render", "testdata", "in", c))
 	files := map[string]render.FileSet{"claude-code": {"/x": []byte("x")}}
-	return Build(r, files, []render.Warning{{Agent: "codex", Feature: "permissions", Msg: "m"}}, fsys)
+	return Build(r, files, []render.Warning{{Agent: "codex", Feature: "permissions", Msg: "m"}}, fsys, nil)
 }
 
 func find(cs []Change, kind, key string) *Change {
@@ -100,5 +101,14 @@ func TestPlanShowsHooksSecretsMounts(t *testing.T) {
 		if find(cs, "added", k) == nil {
 			t.Errorf("no added %s", k)
 		}
+	}
+}
+
+func TestPinsFromLock(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "render", "testdata", "in", "minimal"))
+	l := &lock.Lock{Agents: map[string]lock.AgentPin{"codex": {Range: "0.x", Version: "0.9.1"}}}
+	s := Build(r, nil, nil, fsys, l)
+	if c := find(Diff(Snapshot{}, s), "added", "pin:agent:codex"); c == nil || c.New != "0.9.1" {
+		t.Fatalf("pin change = %+v", c)
 	}
 }

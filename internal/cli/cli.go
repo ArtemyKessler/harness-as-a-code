@@ -14,12 +14,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
+	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/policy"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/claudecode"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/codex"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/version"
 )
 
 // Exit codes.
@@ -38,8 +41,19 @@ var renderers = map[string]func(*spec.Resolved, fs.FS) (render.FileSet, []render
 	codex.Agent:      codex.Render,
 }
 
-// Run executes hac with args and returns the process exit code.
+// Deps are the outside-world dependencies of the CLI.
+type Deps struct {
+	Resolvers  lock.Resolvers
+	HacVersion string
+}
+
+// Run executes hac with real resolvers and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	return RunWith(args, stdout, stderr, Deps{Resolvers: resolvers.Default(), HacVersion: version.Version})
+}
+
+// RunWith executes hac with the given dependencies.
+func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	var dir string
 	root := &cobra.Command{Use: "hac", Short: "Harness as Code for agentic development", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVarP(&dir, "chdir", "C", ".", "repository root")
@@ -48,11 +62,24 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.SetArgs(args)
 
 	root.AddCommand(&cobra.Command{
-		Use: "validate", Short: "Check the declaration and policies",
+		Use: "validate", Short: "Check the declaration, policies and harness.lock",
 		RunE: func(*cobra.Command, []string) error {
-			_, _, vs, err := resolve(dir)
+			r, fsys, vs, err := resolve(dir)
 			if err != nil {
 				return err
+			}
+			l, err := readLock(dir)
+			if err != nil {
+				return err
+			}
+			if l == nil {
+				vs = append(vs, spec.Violation{Rule: "lock.absent", Path: lock.FileName, Msg: "no harness.lock: run hac lock"})
+			} else {
+				lvs, warns := lock.Verify(r, fsys, l, d.HacVersion)
+				vs = append(vs, lvs...)
+				for _, w := range warns {
+					fmt.Fprintln(stderr, "warning:", w)
+				}
 			}
 			return report(stdout, vs)
 		},
@@ -69,7 +96,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			if err := report(stdout, vs); err != nil {
 				return err
 			}
-			files, snap, err := build(r, fsys)
+			l, err := readLockOrWarn(dir, stderr)
+			if err != nil {
+				return err
+			}
+			files, snap, err := build(r, fsys, l)
 			if err != nil {
 				return err
 			}
@@ -94,7 +125,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			if err := report(stdout, vs); err != nil {
 				return err
 			}
-			_, snap, err := build(r, fsys)
+			l, err := readLockOrWarn(dir, stderr)
+			if err != nil {
+				return err
+			}
+			_, snap, err := build(r, fsys, l)
 			if err != nil {
 				return err
 			}
@@ -120,6 +155,35 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	planCmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
 	planCmd.Flags().StringVar(&against, "against", "", "snapshot to compare with (default <repo>/.hac/render/snapshot.json)")
 	root.AddCommand(planCmd)
+
+	var upgrade bool
+	lockCmd := &cobra.Command{
+		Use: "lock", Short: "Resolve and pin external artifacts into harness.lock",
+		RunE: func(*cobra.Command, []string) error {
+			r, fsys, vs, err := resolve(dir)
+			if err != nil {
+				return err
+			}
+			if err := report(stdout, vs); err != nil {
+				return err
+			}
+			prev, err := readLock(dir)
+			if err != nil && !upgrade {
+				return err
+			}
+			l, err := lock.Generate(r, fsys, prev, d.Resolvers, lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion})
+			if err != nil {
+				return err
+			}
+			if err := writeAtomic(filepath.Join(dir, lock.FileName), l.Marshal()); err != nil {
+				return err
+			}
+			plan.FormatText(stdout, plan.Diff(plan.Snapshot{Pins: plan.Pins(prev)}, plan.Snapshot{Pins: plan.Pins(l)}), plan.Snapshot{})
+			return nil
+		},
+	}
+	lockCmd.Flags().BoolVar(&upgrade, "upgrade", false, "re-resolve every pin to the newest allowed version")
+	root.AddCommand(lockCmd)
 
 	root.AddCommand(&cobra.Command{
 		Use: "init", Short: "Create a starter harness in this repository",
@@ -170,7 +234,47 @@ func report(w io.Writer, vs []spec.Violation) error {
 	return nil
 }
 
-func build(r *spec.Resolved, fsys fs.FS) (map[string]render.FileSet, plan.Snapshot, error) {
+// readLock returns nil, nil when harness.lock does not exist.
+func readLock(dir string) (*lock.Lock, error) {
+	b, err := os.ReadFile(filepath.Join(dir, lock.FileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return lock.Parse(b)
+}
+
+func readLockOrWarn(dir string, stderr io.Writer) (*lock.Lock, error) {
+	l, err := readLock(dir)
+	if err == nil && l == nil {
+		fmt.Fprintln(stderr, "hac: no harness.lock (run hac lock)")
+	}
+	return l, err
+}
+
+// writeAtomic replaces path only after the new content is fully written.
+func writeAtomic(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".hac-lock-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func build(r *spec.Resolved, fsys fs.FS, l *lock.Lock) (map[string]render.FileSet, plan.Snapshot, error) {
 	files := map[string]render.FileSet{}
 	var warns []render.Warning
 	agents := make([]string, 0, len(r.Effective.Agents))
@@ -189,7 +293,7 @@ func build(r *spec.Resolved, fsys fs.FS) (map[string]render.FileSet, plan.Snapsh
 	for _, w := range r.Warnings {
 		warns = append(warns, render.Warning{Agent: "hac", Feature: "load", Msg: w})
 	}
-	return files, plan.Build(r, files, warns, fsys), nil
+	return files, plan.Build(r, files, warns, fsys, l), nil
 }
 
 func writeRender(out string, files map[string]render.FileSet, snap plan.Snapshot) error {

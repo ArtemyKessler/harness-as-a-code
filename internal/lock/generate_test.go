@@ -167,3 +167,12 @@ func TestGenerateResolverError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestGenerateBadInlineDigest(t *testing.T) {
+	fsys := fixture(t)
+	fsys["harness.yaml"].Data = bytes.Replace(fsys["harness.yaml"].Data, []byte("@sha256:"+strings.Repeat("0", 64)), []byte("@sha256:1"), 1)
+	_, err := Generate(resolved(t, fsys), fsys, nil, newFakes().resolvers(), Options{HacVersion: "v0.1.0"})
+	if err == nil || !strings.Contains(err.Error(), "mcp.github") {
+		t.Fatalf("err = %v", err)
+	}
+}
