@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 	"github.com/ArtemyKessler/harness-as-a-code/internal/policy"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/requests"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
 // requestsDir and hostLog are where the sandbox files requests and the host journals decisions.
@@ -93,7 +97,8 @@ func addRequests(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Wri
 					shown = []*requests.Request{}
 				}
 				b, _ := json.MarshalIndent(shown, "", "  ")
-				fmt.Fprintln(stdout, string(b))
+				// the encoder leaves C1 and format characters raw (final review I4)
+				fmt.Fprintln(stdout, requests.Sanitize(string(b)))
 				return nil
 			}
 			if len(shown) == 0 {
@@ -112,6 +117,11 @@ func addRequests(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Wri
 		r, err := requests.Store{Dir: requestsDir(*dir)}.Load(id)
 		if err != nil {
 			return nil, fail(stderr, "%v", err)
+		}
+		// the request file is written in the sandbox's reach: check it again (spec §9.1)
+		if ps := r.Validate(); len(ps) > 0 {
+			return nil, fail(stderr, "request %s is malformed (refusing it):\n  %s", r.ID,
+				requests.Sanitize(strings.Join(ps, "\n  ")))
 		}
 		return r, nil
 	}
@@ -153,7 +163,7 @@ func addRequests(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Wri
 	reject.Flags().StringVar(&reason, "reason", "", "why (shown to the agent)")
 	cmd.AddCommand(reject)
 
-	var yes bool
+	var yes, allowSensitive bool
 	apply := &cobra.Command{
 		Use: "apply <id>", Short: "Apply a request: a branch for the team layer, harness.local.yaml for the personal one",
 		Args: cobra.ExactArgs(1),
@@ -166,7 +176,7 @@ func addRequests(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Wri
 				return fail(stderr, "request %s already %s", r.ID, requests.Sanitize(r.Status))
 			}
 			if r.Layer == requests.Personal {
-				return applyPersonal(*dir, d, r, yes, stdout, stderr)
+				return applyPersonal(*dir, d, r, yes, allowSensitive, stdout, stderr)
 			}
 			if r.Layer != requests.Team {
 				return fail(stderr, "request %s: unknown layer %q", r.ID, requests.Sanitize(string(r.Layer)))
@@ -175,6 +185,8 @@ func addRequests(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Wri
 		},
 	}
 	apply.Flags().BoolVar(&yes, "yes", false, "apply a personal-layer request without asking")
+	apply.Flags().BoolVar(&allowSensitive, "allow-sensitive", false,
+		"apply a personal-layer request that changes secret sources or adds an MCP server with network or secrets")
 	cmd.AddCommand(apply)
 	root.AddCommand(cmd)
 }
@@ -306,7 +318,7 @@ func unifiedDiff(path, old, new string, deleted bool, max int) string {
 		}
 		out = append(out, string(ops[i].kind)+ops[i].text)
 	}
-	if len(out) > max {
+	if max > 0 && len(out) > max {
 		rest := len(out) - max
 		out = append(out[:max], fmt.Sprintf("… %d more lines", rest))
 	}
@@ -376,10 +388,68 @@ func diffLines(a, b []string) []diffOp {
 	return ops
 }
 
-// gitCmd runs git in dir with extra env and optional stdin.
-func gitCmd(dir string, env []string, stdin string, args ...string) (string, error) {
-	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	c.Env = append(os.Environ(), env...)
+// repoGit runs host git on the repository with git directories the host computed and
+// no hooks or fsmonitor: the agent can write parts of .git, and apply must never run
+// what it planted there (final review C1).
+type repoGit struct {
+	dir string
+	env []string
+}
+
+// openRepoGit refuses a repository whose git layout points git elsewhere (a commondir file
+// where none belongs) or whose git files differ from the baseline the human accepted at the
+// last hac up.
+func openRepoGit(dir string, d Deps) (*repoGit, error) {
+	p, err := pathsFor(dir, d)
+	if err != nil {
+		return nil, err
+	}
+	hostFS := os.DirFS("/")
+	gl, err := sandbox.ReadGitLayout(hostFS, filepath.ToSlash(p.root))
+	if err != nil {
+		return nil, err
+	}
+	stray := []string{filepath.Join(gl.CommonDir, "commondir")}
+	if !gl.Worktree {
+		stray = append(stray, filepath.Join(gl.GitDir, "commondir"))
+	}
+	for _, f := range stray {
+		if _, err := os.Lstat(f); err == nil {
+			return nil, fmt.Errorf("refusing to run git: %s exists and would point git at another directory; "+
+				"the agent may have planted it: inspect and remove it, then run hac up", f)
+		}
+	}
+	prev, err := loadBaseline(p.state)
+	if err != nil {
+		return nil, err
+	}
+	if prev != nil {
+		cur, err := sandbox.GitBaseline(hostFS, gl)
+		if err != nil {
+			return nil, err
+		}
+		old := sandbox.Baseline{}
+		for k, v := range prev {
+			if strings.HasPrefix(k, ".git") {
+				old[k] = v
+			}
+		}
+		if changes := sandbox.Diff(old, cur); len(changes) > 0 {
+			var b strings.Builder
+			for _, c := range changes {
+				fmt.Fprintf(&b, "\n  %s %s", c.Kind, c.Path)
+			}
+			return nil, fmt.Errorf("refusing to run git: git files changed since the last hac up "+
+				"(the agent may have made them):%s\nreview them, then run hac up --accept-changes", b.String())
+		}
+	}
+	return &repoGit{dir: p.root, env: []string{"GIT_DIR=" + gl.GitDir, "GIT_COMMON_DIR=" + gl.CommonDir}}, nil
+}
+
+// run runs git with extra env and optional stdin.
+func (g *repoGit) run(env []string, stdin string, args ...string) (string, error) {
+	c := exec.Command("git", append([]string{"-C", g.dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)...)
+	c.Env = append(append(os.Environ(), g.env...), env...)
 	if stdin != "" {
 		c.Stdin = strings.NewReader(stdin)
 	}
@@ -393,7 +463,7 @@ func gitCmd(dir string, env []string, stdin string, args ...string) (string, err
 
 // checkPaths re-checks a request on the host: allowed paths, no symlink on the way
 // in the working copy or in HEAD's tree.
-func checkPaths(dir string, r *requests.Request) error {
+func checkPaths(dir string, g *repoGit, r *requests.Request) error {
 	var bad []string
 	for _, c := range r.Changes {
 		if err := requests.AllowedPath(r.Layer, c.Path); err != nil {
@@ -407,8 +477,8 @@ func checkPaths(dir string, r *requests.Request) error {
 				bad = append(bad, fmt.Sprintf("%s: %s is a symlink", c.Path, sub))
 				break
 			}
-			if r.Layer == requests.Team {
-				if out, err := gitCmd(dir, nil, "", "ls-tree", "HEAD", "--", sub); err == nil && strings.HasPrefix(out, "120000 ") {
+			if g != nil {
+				if out, err := g.run(nil, "", "ls-tree", "HEAD", "--", sub); err == nil && strings.HasPrefix(out, "120000 ") {
 					bad = append(bad, fmt.Sprintf("%s: %s is a symlink in HEAD", c.Path, sub))
 					break
 				}
@@ -440,15 +510,19 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // applyTeam commits the request on a new branch harness/req-<id> from HEAD with git
 // plumbing: the working copy, the index and the current branch are not touched.
 func applyTeam(dir string, d Deps, r *requests.Request, stdout, stderr io.Writer) error {
-	if err := checkPaths(dir, r); err != nil {
+	g, err := openRepoGit(dir, d)
+	if err != nil {
 		return fail(stderr, "%v", err)
 	}
-	head, err := gitCmd(dir, nil, "", "rev-parse", "--verify", "HEAD^{commit}")
+	if err := checkPaths(dir, g, r); err != nil {
+		return fail(stderr, "%v", err)
+	}
+	head, err := g.run(nil, "", "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return fail(stderr, "%v", err)
 	}
 	branch := "harness/req-" + r.ID
-	if _, err := gitCmd(dir, nil, "", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+	if _, err := g.run(nil, "", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		return fail(stderr, "branch %s already exists", branch)
 	}
 	tmp, err := os.MkdirTemp("", "hac-apply-")
@@ -457,12 +531,12 @@ func applyTeam(dir string, d Deps, r *requests.Request, stdout, stderr io.Writer
 	}
 	defer os.RemoveAll(tmp)
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
-	if _, err := gitCmd(dir, env, "", "read-tree", head); err != nil {
+	if _, err := g.run(env, "", "read-tree", head); err != nil {
 		return fail(stderr, "%v", err)
 	}
 	for _, c := range r.Changes {
 		if c.Delete {
-			if _, err := gitCmd(dir, env, "", "update-index", "--force-remove", "--", c.Path); err != nil {
+			if _, err := g.run(env, "", "update-index", "--force-remove", "--", c.Path); err != nil {
 				return fail(stderr, "%v", err)
 			}
 			continue
@@ -471,23 +545,23 @@ func applyTeam(dir string, d Deps, r *requests.Request, stdout, stderr io.Writer
 		if err := os.WriteFile(f, []byte(c.Content), 0o600); err != nil {
 			return err
 		}
-		sha, err := gitCmd(dir, env, "", "hash-object", "-w", "--no-filters", "--", f)
+		sha, err := g.run(env, "", "hash-object", "-w", "--no-filters", "--", f)
 		if err != nil {
 			return fail(stderr, "%v", err)
 		}
-		if _, err := gitCmd(dir, env, "", "update-index", "--add", "--cacheinfo", "100644,"+sha+","+c.Path); err != nil {
+		if _, err := g.run(env, "", "update-index", "--add", "--cacheinfo", "100644,"+sha+","+c.Path); err != nil {
 			return fail(stderr, "%v", err)
 		}
 	}
-	tree, err := gitCmd(dir, env, "", "write-tree")
+	tree, err := g.run(env, "", "write-tree")
 	if err != nil {
 		return fail(stderr, "%v", err)
 	}
-	commit, err := gitCmd(dir, env, commitMessage(r), "commit-tree", tree, "-p", head, "-F", "-")
+	commit, err := g.run(env, commitMessage(r), "commit-tree", tree, "-p", head, "-F", "-")
 	if err != nil {
 		return fail(stderr, "%v", err)
 	}
-	if _, err := gitCmd(dir, nil, "", "update-ref", "-m", "hac requests apply "+r.ID, "refs/heads/"+branch, commit, ""); err != nil {
+	if _, err := g.run(nil, "", "update-ref", "-m", "hac requests apply "+r.ID, "refs/heads/"+branch, commit, ""); err != nil {
 		return fail(stderr, "%v", err)
 	}
 	by := d.decider(dir)
@@ -505,8 +579,8 @@ func applyTeam(dir string, d Deps, r *requests.Request, stdout, stderr io.Writer
 
 // applyPersonal writes harness.local.yaml after a policy check on the result and the
 // human's confirmation (personal requests never weaken the team layer, spec §5.3).
-func applyPersonal(dir string, d Deps, r *requests.Request, yes bool, stdout, stderr io.Writer) error {
-	if err := checkPaths(dir, r); err != nil {
+func applyPersonal(dir string, d Deps, r *requests.Request, yes, allowSensitive bool, stdout, stderr io.Writer) error {
+	if err := checkPaths(dir, nil, r); err != nil {
 		return fail(stderr, "%v", err)
 	}
 	root, err := os.OpenRoot(dir)
@@ -514,16 +588,28 @@ func applyPersonal(dir string, d Deps, r *requests.Request, yes bool, stdout, st
 		return err
 	}
 	defer root.Close()
-	c := r.Changes[0] // checkPaths admits only harness.local.yaml, and Validate no duplicates
-	old, _ := fs.ReadFile(root.FS(), requests.LocalFile)
-	fmt.Fprint(stdout, requests.Sanitize(unifiedDiff(requests.LocalFile, string(old), c.Content, c.Delete, 2000)))
-	if _, vs, err := policy.Resolve(harnessmcp.Overlay(root.FS(), r.Changes)); err != nil {
+	c := r.Changes[0] // Validate admits one harness.local.yaml, no duplicates
+	fsys := root.FS()
+	old, _ := fs.ReadFile(fsys, requests.LocalFile)
+	// the whole diff and the plan: a cut would let filler hide the tail (final review I3)
+	fmt.Fprint(stdout, requests.Sanitize(unifiedDiff(requests.LocalFile, string(old), c.Content, c.Delete, 0)))
+	fmt.Fprint(stdout, requests.Sanitize(planAfter(dir, d, fsys, r)))
+	newR, vs, err := policy.Resolve(harnessmcp.Overlay(fsys, r.Changes))
+	if err != nil {
 		return fail(stderr, "proposed harness.local.yaml does not load: %s", requests.Sanitize(err.Error()))
 	} else if len(vs) > 0 {
 		for _, v := range vs {
 			fmt.Fprintln(stdout, requests.Sanitize(v.String()))
 		}
 		return fail(stderr, "request %s would break the harness policy; not applied", r.ID)
+	}
+	var oldLocal *spec.Harness
+	if curR, _, err := policy.Resolve(fsys); err == nil {
+		oldLocal = curR.Local
+	}
+	if s := sensitiveLocal(oldLocal, newR.Local); len(s) > 0 && !allowSensitive {
+		return fail(stderr, "request %s %s; the policy allows it in the personal layer, but an agent asked for it: "+
+			"read the plan above, then re-run with --allow-sensitive to apply", r.ID, requests.Sanitize(strings.Join(s, " and ")))
 	}
 	if !yes {
 		if !d.TTY || d.Stdin == nil {
@@ -564,4 +650,31 @@ func applyPersonal(dir string, d Deps, r *requests.Request, yes bool, stdout, st
 	}
 	fmt.Fprintf(stdout, "harness.local.yaml updated (request %s); run hac up to use it\n", r.ID)
 	return nil
+}
+
+// sensitiveLocal names what a personal-layer change does that can move secrets out of the
+// sandbox: new secret sources, or a personal MCP server (new or changed) with network or secrets.
+func sensitiveLocal(old, cur *spec.Harness) []string {
+	if old == nil {
+		old = &spec.Harness{}
+	}
+	if cur == nil {
+		cur = &spec.Harness{}
+	}
+	var out []string
+	if len(cur.Secrets) > 0 && !reflect.DeepEqual(old.Secrets, cur.Secrets) {
+		out = append(out, "changes secret sources")
+	}
+	names := slices.Sorted(maps.Keys(cur.MCP))
+	for _, n := range names {
+		m := cur.MCP[n]
+		if (m.Network == nil || len(*m.Network) == 0) && len(m.Secrets) == 0 {
+			continue
+		}
+		if o, ok := old.MCP[n]; ok && reflect.DeepEqual(o, m) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("adds MCP server %s with network or secrets", n))
+	}
+	return out
 }

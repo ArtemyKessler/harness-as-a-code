@@ -2,6 +2,7 @@ package requests
 
 import (
 	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -133,5 +134,18 @@ func TestNewIDFormat(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^\d{8}-[0-9a-f]{8}$`).MatchString(id) || !ValidID(id) || ValidID("../x") {
 		t.Fatal("ValidID")
+	}
+}
+
+// Final review I4: invisible format characters (Unicode Cf) are escaped too.
+func TestSanitizeFormatChars(t *testing.T) {
+	in := "a\U000E0041b\u2060c\u00add\u180ee\ufff9f\u0600g"
+	want := `a\udb40\udc41b\u2060c\u00add\u180ee\ufff9f\u0600g`
+	if got := Sanitize(in); got != want {
+		t.Fatalf("got %q", got)
+	}
+	var back string
+	if err := json.Unmarshal([]byte(`"`+want+`"`), &back); err != nil || back != in {
+		t.Fatalf("escapes must stay valid JSON: %v %q", err, back)
 	}
 }

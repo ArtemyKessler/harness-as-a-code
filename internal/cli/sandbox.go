@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
@@ -481,6 +482,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		if err := os.MkdirAll(filepath.Join(p.root, filepath.FromSlash(dir)), 0o755); err != nil {
 			return step("state", err)
 		}
+	}
+	if err := rotateProxyLogs(filepath.Join(p.root, ".hac", "logs", "proxy"), audit.DefaultMaxBytes); err != nil {
+		return step("state", err)
 	}
 
 	// From here on the mounted inputs (render, secrets, PKI) are being replaced under a possibly

@@ -29,7 +29,7 @@ const RequestHint = "to request access, call the harness MCP tool request_change
 // accessLog logs to stdout and to <ProxyLogDir>/<container>.jsonl, read by hac logs.
 func accessLog(svc, container string) []any {
 	format := m{"json_format": m{
-		"service": svc, "authority": "%REQ(:AUTHORITY)%", "method": "%REQ(:METHOD)%",
+		"service": svc, "authority": "%REQ(:AUTHORITY):256%", "method": "%REQ(:METHOD)%",
 		"upstream": "%UPSTREAM_HOST%", "code": "%RESPONSE_CODE%", "flags": "%RESPONSE_FLAGS%",
 		"start_time": "%START_TIME%",
 	}}
@@ -89,7 +89,7 @@ func Envoy(c Component) []byte {
 	notAllowed := m{"filter": m{"and_filter": m{"filters": []any{
 		m{"status_code_filter": m{"comparison": m{"op": "EQ", "value": m{"default_value": 403, "runtime_key": "hac_deny"}}}},
 		m{"header_filter": m{"header": m{"name": ":method", "string_match": m{"exact": "CONNECT"}}}}}}},
-		"body_format_override": m{"text_format": "hac: %REQ(:AUTHORITY)% is not in the egress allowlist of " + c.Service + "\n" + RequestHint}}
+		"body_format_override": m{"text_format": "hac: %REQ(:AUTHORITY):256% is not in the egress allowlist of " + c.Service + "\n" + RequestHint}}
 	hcm := m{"@type": typeHCM, "stat_prefix": "connect", "access_log": accessLog(c.Service, "egress-"+c.Service),
 		"local_reply_config": m{"mappers": []any{notAllowed}},
 		"route_config":       m{"name": "egress", "virtual_hosts": vhosts},

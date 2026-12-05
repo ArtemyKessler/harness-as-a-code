@@ -79,7 +79,7 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
@@ -91,7 +91,7 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
@@ -113,7 +113,7 @@ static_resources:
                         mappers:
                             - body_format_override:
                                 text_format: |
-                                    hac: %REQ(:AUTHORITY)% is not in the egress allowlist of agent
+                                    hac: %REQ(:AUTHORITY):256% is not in the egress allowlist of agent
                                     to request access, call the harness MCP tool request_change
                               filter:
                                 and_filter:
@@ -241,7 +241,7 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
@@ -253,7 +253,7 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
@@ -282,7 +282,7 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
@@ -294,7 +294,7 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'

@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -200,8 +202,8 @@ func AllowedPath(l Layer, p string) error {
 	return errors.New("not a harness path (harness.yaml, harness/, agent configs and instructions)")
 }
 
-// Sanitize escapes control characters (except \n and \t), bidi controls and
-// invalid UTF-8 so agent text cannot drive the host terminal.
+// Sanitize escapes control characters (except \n and \t), format characters
+// (bidi controls, zero-width, tags) and invalid UTF-8 so agent text cannot drive the host terminal.
 func Sanitize(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -212,9 +214,13 @@ func Sanitize(s string) string {
 			b.WriteString(`\ufffd`)
 		case r == '\n' || r == '\t':
 			b.WriteRune(r)
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
-			(r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) ||
-			(r >= 0x2066 && r <= 0x2069) || r == 0xfeff:
+		case r > 0xffff && unicode.Is(unicode.Cf, r):
+			// a surrogate pair keeps the escape valid inside JSON (hac requests/logs --json)
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r):
+			// Cf covers bidi controls, zero-width and tag characters: invisible text the
+			// model would still read (final review I4)
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteRune(r)

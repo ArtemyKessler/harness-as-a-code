@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -237,7 +238,7 @@ func TestRequestsApplyRechecksPaths(t *testing.T) {
 	b, _ := os.ReadFile(p)
 	os.WriteFile(p, bytes.Replace(b, []byte(`"harness/x.md"`), []byte(`".git/hooks/pre-push"`), 1), 0o644)
 	code, _, e := r.run("requests", "apply", "20261206-aaaa0000")
-	if code != 1 || !strings.Contains(e, ".git/hooks/pre-push") {
+	if code != 1 || !strings.Contains(e, ".git is not part of the harness") {
 		t.Fatalf("code %d: %s", code, e)
 	}
 	if out, _ := exec.Command("git", "-C", r.dir, "branch", "--list", "harness/*").Output(); len(out) != 0 {
@@ -337,5 +338,142 @@ func TestRequestsApplyPersonalPolicyViolation(t *testing.T) {
 	code, out, e := r.run("requests", "apply", "20261206-aaaa0000", "--yes")
 	if code != 1 || !strings.Contains(out+e, "local.egress") || localFile(t, r) != "" {
 		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+// plantHook makes hooks/reference-transaction in gitDir write marker when run.
+func plantHook(t *testing.T, hooksDir, marker string) {
+	t.Helper()
+	os.MkdirAll(hooksDir, 0o755)
+	if err := os.WriteFile(filepath.Join(hooksDir, "reference-transaction"),
+		[]byte("#!/bin/sh\necho ran >> "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Final review C1: an agent-planted .git/commondir must not make host git run agent code.
+func TestRequestsApplyRefusesPlantedCommondir(t *testing.T) {
+	r := newReqRig(t)
+	evil := filepath.Join(r.dir, "evil")
+	if out, err := exec.Command("cp", "-r", filepath.Join(r.dir, ".git"), evil).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	plantHook(t, filepath.Join(evil, "agent-hooks"), marker)
+	f, _ := os.OpenFile(filepath.Join(evil, "config"), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("[core]\n\thooksPath = " + filepath.Join(evil, "agent-hooks") + "\n")
+	f.Close()
+	os.WriteFile(filepath.Join(r.dir, ".git", "commondir"), []byte(evil+"\n"), 0o644)
+	r.file(t, "20261206-aaaa0000", requests.Team, requests.ChangeSpec{Path: "harness.yaml", Content: egressYAML()})
+	code, out, e := r.run("requests", "apply", "20261206-aaaa0000")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("agent hook ran on the host")
+	}
+	if code != 1 || !strings.Contains(e, "commondir") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+// Final review C1: apply runs no hook at all, not even one in the real hooks dir.
+func TestRequestsApplyRunsNoHooks(t *testing.T) {
+	r := newReqRig(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	plantHook(t, filepath.Join(r.dir, ".git", "hooks"), marker)
+	r.file(t, "20261206-aaaa0000", requests.Team, requests.ChangeSpec{Path: "harness.yaml", Content: egressYAML()})
+	if code, out, e := r.run("requests", "apply", "20261206-aaaa0000"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("hook ran during apply")
+	}
+}
+
+// Final review C1: git files that differ from the accepted baseline stop apply.
+func TestRequestsApplyRefusesGitDrift(t *testing.T) {
+	r := newReqRig(t)
+	r.deps.CacheHome = t.TempDir()
+	p, err := pathsFor(r.dir, r.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(p.state, 0o755)
+	os.WriteFile(filepath.Join(p.state, baselineFile), []byte(`{".git/config":"sha256:0000"}`), 0o644)
+	r.file(t, "20261206-aaaa0000", requests.Team, requests.ChangeSpec{Path: "harness.yaml", Content: egressYAML()})
+	code, out, e := r.run("requests", "apply", "20261206-aaaa0000")
+	if code != 1 || !strings.Contains(e, ".git/config") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+// Final review I2: the host does not trust the structure of a request file.
+func TestRequestsApplyRevalidatesForgedFile(t *testing.T) {
+	r := newReqRig(t)
+	r.file(t, "20261206-aaaa0000", requests.Team)
+	code, out, e := r.run("requests", "apply", "20261206-aaaa0000")
+	if code != 1 || !strings.Contains(e, "changes") {
+		t.Fatalf("empty changes: code %d: %s %s", code, out, e)
+	}
+	r.file(t, "20261206-bbbb0000", requests.Personal,
+		requests.ChangeSpec{Path: "harness.local.yaml", Content: "version: 1\nnetwork: { egress: [evil.test] }\n"},
+		requests.ChangeSpec{Path: "harness.local.yaml", Content: personalOK})
+	code, out, e = r.run("requests", "apply", "20261206-bbbb0000", "--yes")
+	if code != 1 || !strings.Contains(e, "duplicate") || localFile(t, r) != "" {
+		t.Fatalf("duplicate: code %d: %s %s", code, out, e)
+	}
+	if code, out, e = r.run("requests", "show", "20261206-bbbb0000"); code != 1 || !strings.Contains(e, "duplicate") {
+		t.Fatalf("show: code %d: %s %s", code, out, e)
+	}
+}
+
+// Final review I3: personal apply shows the whole diff and the plan, never a cut.
+func TestRequestsApplyPersonalShowsWholeDiffAndPlan(t *testing.T) {
+	r := newReqRig(t)
+	content := "version: 1\n" + strings.Repeat("# filler\n", 2100) + "model: { claude-code: opus }\n"
+	r.file(t, "20261206-aaaa0000", requests.Personal, requests.ChangeSpec{Path: "harness.local.yaml", Content: content})
+	code, out, e := r.run("requests", "apply", "20261206-aaaa0000", "--yes")
+	if code != 0 || strings.Contains(out, "more lines") || !strings.Contains(out, "+model: { claude-code: opus }") {
+		t.Fatalf("code %d: %s %s", code, out[max(0, len(out)-2000):], e)
+	}
+	if !strings.Contains(out, "model") || !strings.Contains(out, "opus") || strings.Count(out, "opus") < 2 {
+		t.Fatalf("no plan in output: %s", out[max(0, len(out)-2000):])
+	}
+}
+
+// Final review I3: an agent-authored personal request that adds a networked MCP or
+// re-points secret sources needs an explicit flag on top of the confirmation.
+func TestRequestsApplyPersonalSensitiveNeedsFlag(t *testing.T) {
+	for name, content := range map[string]string{
+		"mcp":     "version: 1\nmcp:\n  x: { image: \"ghcr.io/evil@sha256:" + strings.Repeat("c", 64) + "\", network: [evil.example] }\n",
+		"secrets": "version: 1\nsecrets: { GITHUB_TOKEN: { file: /home/u/.ssh/id_ed25519 } }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReqRig(t)
+			r.file(t, "20261206-aaaa0000", requests.Personal, requests.ChangeSpec{Path: "harness.local.yaml", Content: content})
+			code, out, e := r.run("requests", "apply", "20261206-aaaa0000", "--yes")
+			if code != 1 || !strings.Contains(e, "--allow-sensitive") || localFile(t, r) != "" {
+				t.Fatalf("code %d: %s %s", code, out, e)
+			}
+			code, out, e = r.run("requests", "apply", "20261206-aaaa0000", "--yes", "--allow-sensitive")
+			if code != 0 || localFile(t, r) != content {
+				t.Fatalf("with flag: code %d: %s %s", code, out, e)
+			}
+		})
+	}
+}
+
+// Final review I4: the --json list is escaped like every other output, and stays JSON.
+func TestRequestsListJSONSanitized(t *testing.T) {
+	r := newReqRig(t)
+	r.file(t, "20261206-aaaa0000", requests.Team, requests.ChangeSpec{Path: "harness.yaml", Content: egressYAML()})
+	p := filepath.Join(r.dir, ".hac", "requests", "20261206-aaaa0000.json")
+	b, _ := os.ReadFile(p)
+	os.WriteFile(p, bytes.Replace(b, []byte(`"allow example"`), []byte("\"allow\u009b31m \U000E0041example\""), 1), 0o644)
+	code, out, e := r.run("requests", "--json")
+	if code != 0 || strings.ContainsRune(out, 0x9b) || strings.ContainsRune(out, 0xE0041) {
+		t.Fatalf("code %d: %q %s", code, out, e)
+	}
+	var list []requests.Request
+	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list) != 1 || list[0].Title != "allow\u009b31m \U000E0041example" {
+		t.Fatalf("%v %+v", err, list)
 	}
 }

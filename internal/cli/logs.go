@@ -24,11 +24,35 @@ type logLine struct {
 	res audit.Resource
 }
 
-// readJournal reads the service, host and proxy journals of a worktree.
-func readJournal(dir string) (lines []logLine, malformed int, err error) {
+// readJournal reads the service, host and proxy journals of a worktree, keeping events at
+// or after since. Files that cannot hold such events are not opened (final review I5): day
+// files by their name, others by their modification time.
+func readJournal(dir string, since time.Time) (lines []logLine, malformed int, err error) {
 	logs := filepath.Join(dir, ".hac", "logs")
-	own, _ := filepath.Glob(filepath.Join(logs, "*.jsonl"))
-	proxy, _ := filepath.Glob(filepath.Join(logs, "proxy", "*.jsonl"))
+	stale := func(p string) bool {
+		if since.IsZero() {
+			return false
+		}
+		if day, err := time.Parse("2006-01-02", strings.TrimSuffix(filepath.Base(p), ".jsonl")); err == nil {
+			return day.Add(24 * time.Hour).Before(since)
+		}
+		fi, err := os.Stat(p)
+		return err == nil && fi.ModTime().Before(since)
+	}
+	var own, proxy []string
+	for _, g := range []struct {
+		pat string
+		out *[]string
+	}{{filepath.Join(logs, "*.jsonl"), &own}, {filepath.Join(logs, "proxy", "*.jsonl"), &proxy},
+		{filepath.Join(logs, "proxy", "*.jsonl.1"), &proxy}} {
+		all, _ := filepath.Glob(g.pat)
+		for _, p := range all {
+			if !stale(p) {
+				*g.out = append(*g.out, p)
+			}
+		}
+	}
+	keep := func(e audit.Event) bool { return since.IsZero() || !e.Time.Before(since) }
 	read := func(p string, each func([]byte)) error {
 		f, err := os.Open(p)
 		if err != nil {
@@ -56,20 +80,24 @@ func readJournal(dir string) (lines []logLine, malformed int, err error) {
 				malformed++
 				return
 			}
-			lines = append(lines, logLine{e: e, raw: slices.Clone(l), res: res})
+			if keep(e) {
+				lines = append(lines, logLine{e: e, raw: slices.Clone(l), res: res})
+			}
 		}); err != nil {
 			return nil, 0, err
 		}
 	}
 	for _, p := range proxy {
-		svc := strings.TrimSuffix(filepath.Base(p), ".jsonl")
+		svc := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(p), ".1"), ".jsonl")
 		if err := read(p, func(l []byte) {
 			e, ok := audit.NormalizeEnvoy(l, svc)
 			if !ok {
 				malformed++
 				return
 			}
-			lines = append(lines, logLine{e: e})
+			if keep(e) {
+				lines = append(lines, logLine{e: e})
+			}
 		}); err != nil {
 			return nil, 0, err
 		}
@@ -121,15 +149,12 @@ func addLogs(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Writer)
 			if err != nil {
 				return err
 			}
-			lines, malformed, err := readJournal(*dir)
+			lines, malformed, err := readJournal(*dir, from)
 			if err != nil {
 				return err
 			}
 			for _, l := range lines {
 				e := l.e
-				if !from.IsZero() && e.Time.Before(from) {
-					continue
-				}
 				if len(events) > 0 && !slices.Contains(events, e.Event()) {
 					continue
 				}
@@ -173,4 +198,24 @@ func remindPending(dir string, w io.Writer) {
 	if n > 0 {
 		fmt.Fprintf(w, "%d pending harness change requests: hac requests\n", n)
 	}
+}
+
+// rotateProxyLogs moves each proxy log past max bytes to <name>.1, replacing the older
+// generation. Envoy has no size limit of its own and the agent controls what it logs, so
+// hac up (which recreates the Envoys) keeps them bounded (final review I5).
+func rotateProxyLogs(dir string, max int64) error {
+	logs, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil {
+		return err
+	}
+	for _, p := range logs {
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= max {
+			continue
+		}
+		if err := os.Rename(p, p+".1"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
