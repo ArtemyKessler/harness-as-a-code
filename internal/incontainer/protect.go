@@ -4,18 +4,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 )
 
 // ProtectPaths is the PreToolUse hook that refuses edits of harness paths (spec §7.1).
 // The read-only mounts are the boundary; this tells the agent why and what to do instead.
 // Exit 2 with the reason on stderr blocks the tool call; unreadable input fails closed.
-func ProtectPaths(stdin io.Reader, stderr io.Writer) int {
+// A refusal is journaled as tool.denied through post (fail-open; post may be nil).
+func ProtectPaths(stdin io.Reader, stderr io.Writer, post func(audit.Event) error) int {
 	var in struct {
 		ToolName  string `json:"tool_name"`
 		ToolInput struct {
@@ -49,6 +52,12 @@ func ProtectPaths(stdin io.Reader, stderr io.Writer) int {
 	}
 	for _, p := range paths {
 		if rel, ok := workspaceRel(p); ok && protected(rel) {
+			if post != nil {
+				e := event(audit.ToolDenied, "harness path is read-only", map[string]any{"hac.tool": in.ToolName, "hac.path": rel,
+					"hac.agent": os.Getenv("HAC_AGENT"), "hac.session": os.Getenv("HAC_SESSION")})
+				e.Severity = "WARN"
+				_ = post(e)
+			}
 			fmt.Fprintf(stderr, "hac: %s is part of the harness and read-only in the sandbox; ask for a harness change with the harness MCP tool request_change\n", rel)
 			return 2
 		}

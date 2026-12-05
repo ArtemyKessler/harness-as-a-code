@@ -37,7 +37,7 @@ func TestProtectPaths(t *testing.T) {
 	}
 	for _, c := range cases {
 		var errb bytes.Buffer
-		if got := ProtectPaths(strings.NewReader(c.in), &errb); got != c.want {
+		if got := ProtectPaths(strings.NewReader(c.in), &errb, nil); got != c.want {
 			t.Errorf("%s: got %d (%s), want %d", c.in, got, errb.String(), c.want)
 		}
 		if c.want == 2 && !strings.HasPrefix(errb.String(), "hac: ") {
@@ -48,7 +48,7 @@ func TestProtectPaths(t *testing.T) {
 
 func TestProtectPathsReason(t *testing.T) {
 	var errb bytes.Buffer
-	ProtectPaths(strings.NewReader(fileInput("Edit", "/workspace/harness.yaml")), &errb)
+	ProtectPaths(strings.NewReader(fileInput("Edit", "/workspace/harness.yaml")), &errb, nil)
 	if want := "hac: harness.yaml is part of the harness and read-only in the sandbox; ask for a harness change with the harness MCP tool request_change\n"; errb.String() != want {
 		t.Fatalf("%q", errb.String())
 	}
@@ -60,7 +60,7 @@ func TestProtectPathsHint(t *testing.T) {
 		`{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/workspace/harness/x.ipynb"}}`,
 	} {
 		var e strings.Builder
-		if code := ProtectPaths(strings.NewReader(in), &e); code != 2 ||
+		if code := ProtectPaths(strings.NewReader(in), &e, nil); code != 2 ||
 			!strings.HasSuffix(strings.TrimSpace(e.String()), "; ask for a harness change with the harness MCP tool request_change") {
 			t.Fatalf("%s: code %d: %s", in, code, e.String())
 		}

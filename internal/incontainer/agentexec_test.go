@@ -3,9 +3,13 @@
 package incontainer
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +18,8 @@ import (
 func TestMain(m *testing.M) {
 	if os.Getenv("HAC_TEST_AGENTEXEC") == "1" {
 		dir := os.Getenv("HAC_TEST_DIR")
-		err := AgentExec(filepath.Join(dir, "agent.lock"), filepath.Join(dir, "real"), "claude-code", []string{"30"})
+		err := AgentExec(filepath.Join(dir, "agent.lock"), filepath.Join(dir, "real"), "claude-code", []string{"30"},
+			Poster(os.Getenv("HAC_AUDIT_URL")))
 		os.Stderr.WriteString(err.Error())
 		os.Exit(1)
 	}
@@ -42,7 +47,7 @@ func TestAgentExecSecondFails(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	err := AgentExec(filepath.Join(dir, "agent.lock"), filepath.Join(dir, "real"), "codex", nil)
+	err := AgentExec(filepath.Join(dir, "agent.lock"), filepath.Join(dir, "real"), "codex", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "another agent session is running in this sandbox (claude-code pid ") ||
 		!strings.Contains(err.Error(), "one agent per sandbox") {
 		t.Fatalf("got %v", err)
@@ -50,7 +55,51 @@ func TestAgentExecSecondFails(t *testing.T) {
 }
 
 func TestAgentExecUnknownAgent(t *testing.T) {
-	if err := AgentExec(filepath.Join(t.TempDir(), "l"), "/x", "cursor", nil); err == nil || !strings.Contains(err.Error(), "cursor") {
+	if err := AgentExec(filepath.Join(t.TempDir(), "l"), "/x", "cursor", nil, nil); err == nil || !strings.Contains(err.Error(), "cursor") {
 		t.Fatal(err)
+	}
+}
+
+// startAgent runs AgentExec in a child process whose fake agent records its environment.
+func startAgent(t *testing.T, auditURL string) string {
+	t.Helper()
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "real"), 0o755)
+	os.WriteFile(filepath.Join(dir, "real", "claude"), []byte("#!/bin/sh\necho \"$HAC_AGENT $HAC_SESSION\" > \"$(dirname \"$0\")/../env\"\n"), 0o755)
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "HAC_TEST_AGENTEXEC=1", "HAC_TEST_DIR="+dir, "HAC_AUDIT_URL="+auditURL,
+		"HAC_AGENTS=claude-code@2.1.0,codex@0.80.0", "HAC_LOCK_HASH=sha256:aa")
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("agent-exec: %v %s", err, out)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "env"))
+	return strings.TrimSpace(string(b))
+}
+
+func TestAgentExecSessionStart(t *testing.T) {
+	var got string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.WriteHeader(204)
+	}))
+	defer s.Close()
+	env := startAgent(t, s.URL)
+	f := strings.Fields(env)
+	if len(f) != 2 || f[0] != "claude-code" || !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(f[1]) {
+		t.Fatalf("agent env %q", env)
+	}
+	for _, want := range []string{`"event":"session.start"`, `"hac.agent":"claude-code"`, `"hac.agent_version":"2.1.0"`,
+		`"hac.session":"` + f[1] + `"`, `"hac.lock_hash":"sha256:aa"`, `"hac.entry":"exec"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("session.start lacks %s: %s", want, got)
+		}
+	}
+}
+
+func TestAgentExecAuditDown(t *testing.T) {
+	if env := startAgent(t, "http://127.0.0.1:1/audit"); !strings.HasPrefix(env, "claude-code ") {
+		t.Fatalf("agent did not start: %q", env)
 	}
 }
