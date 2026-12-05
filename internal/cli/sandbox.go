@@ -287,6 +287,30 @@ func sha(b []byte) string {
 	return "sha256:" + hex.EncodeToString(s[:])
 }
 
+// baselineFile keeps the accepted harness baseline across hac down (review C3): a sandbox that
+// is down must not let the next up adopt changes nobody reviewed. Only up --accept-changes moves it.
+const baselineFile = "baseline.json"
+
+// loadBaseline returns the last accepted baseline, falling back to state.json of older versions.
+func loadBaseline(stateDir string) (sandbox.Baseline, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, baselineFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		st, err := loadState(stateDir)
+		if err != nil || st == nil {
+			return nil, err
+		}
+		return st.Baseline, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var bl sandbox.Baseline
+	if err := json.Unmarshal(b, &bl); err != nil {
+		return nil, fmt.Errorf("%s: %w", baselineFile, err)
+	}
+	return bl, nil
+}
+
 func loadState(stateDir string) (*State, error) {
 	b, err := os.ReadFile(filepath.Join(stateDir, "state.json"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -299,7 +323,7 @@ func loadState(stateDir string) (*State, error) {
 	return &s, json.Unmarshal(b, &s)
 }
 
-func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Writer) error {
+func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Writer) (err error) {
 	if d.UID == 0 {
 		fmt.Fprintln(stderr, "hac up: refusing to run the agent as root: the agent user takes the host UID (0 here); run hac as a regular user")
 		return exitError{2}
@@ -320,12 +344,12 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	}
 	p, e := pr.paths, pr.r.Effective
 
-	prev, err := loadState(p.state)
+	prev, err := loadBaseline(p.state)
 	if err != nil {
 		return step("state", err)
 	}
 	if prev != nil {
-		if changes := sandbox.Diff(prev.Baseline, pr.baseline); len(changes) > 0 {
+		if changes := sandbox.Diff(prev, pr.baseline); len(changes) > 0 {
 			fmt.Fprintln(stdout, "harness paths changed since the last hac up (review them; the agent may have made them):")
 			for _, c := range changes {
 				fmt.Fprintf(stdout, "  %s %s\n", c.Kind, c.Path)
@@ -336,6 +360,18 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 			}
 		}
 	}
+
+	// From here on the mounted inputs (render, secrets, PKI) are being replaced under a possibly
+	// running sandbox. If up fails part way, stop the sandbox rather than leave it running on
+	// half-replaced inputs (review C2): fail closed.
+	defer func() {
+		if err == nil {
+			return
+		}
+		_ = dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "down")...)
+		_ = os.Remove(filepath.Join(p.state, "state.json"))
+		fmt.Fprintln(stderr, "hac up: failed after updating the sandbox inputs, so the sandbox was stopped; fix the error and run hac up again")
+	}()
 
 	// render, git skills, mount points
 	if err := writeRender(p.render, pr.render, pr.snapshot); err != nil {
@@ -418,7 +454,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "build")...); err != nil {
 		return step("build", err)
 	}
-	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans")...); err != nil {
+	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans", "--force-recreate")...); err != nil {
 		return step("start", err)
 	}
 	port, err := sshPort(ctx, dk, p)
@@ -433,6 +469,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		return step("ssh", err)
 	}
 
+	if err := writeAtomic(filepath.Join(p.state, baselineFile), render.JSON(pr.baseline)); err != nil {
+		return step("state", err)
+	}
 	st := State{Project: p.project, LockHash: sha(pr.lockBytes), ComposeHash: sha(pr.gen[".hac/compose.yaml"]),
 		Baseline: pr.baseline, LocalBuild: pr.localBuild, SSHPort: port, ImageCommands: cmds}
 	if err := writeAtomic(filepath.Join(p.state, "state.json"), render.JSON(st)); err != nil {

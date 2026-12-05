@@ -134,7 +134,7 @@ func TestUpHappyPath(t *testing.T) {
 		"pull ghcr.io/github/mcp:1@sha256:" + strings.Repeat("a", 64),
 		"pull " + sandbox.EnvoyImage,
 		strings.Join(docker.Compose(project, cf, "build"), " "),
-		strings.Join(docker.Compose(project, cf, "up", "-d", "--wait", "--remove-orphans"), " "),
+		strings.Join(docker.Compose(project, cf, "up", "-d", "--wait", "--remove-orphans", "--force-recreate"), " "),
 	}
 	i := 0
 	for _, c := range s.dock.calls {
@@ -495,5 +495,50 @@ func TestDriftSSHRelayDown(t *testing.T) {
 	s.dock.ps = strings.Replace(psHealthy, `"Service":"ssh-relay","State":"running"`, `"Service":"ssh-relay","State":"exited"`, 1)
 	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "ssh-relay") {
 		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+// Review C3: down must not turn agent-made harness changes into the next baseline.
+func TestDownUpStillNeedsAccept(t *testing.T) {
+	s := upped(t)
+	os.MkdirAll(filepath.Join(s.dir, ".vscode"), 0o755)
+	os.WriteFile(filepath.Join(s.dir, ".vscode", "tasks.json"), []byte("{}"), 0o644)
+	if code, _, e := s.run("down"); code != 0 {
+		t.Fatal(e)
+	}
+	if code, out, _ := s.run("up"); code != 1 || !strings.Contains(out, "added .vscode/tasks.json") {
+		t.Fatalf("up after down: %d %s", code, out)
+	}
+	if code, _, _ := s.run("drift"); code != 2 {
+		t.Fatalf("a refused up must leave the sandbox not up, drift %d", code)
+	}
+}
+
+// Review C2: bind-mounted inputs change on every up without changing service definitions,
+// so compose must recreate the containers.
+func TestUpForceRecreates(t *testing.T) {
+	s := upped(t)
+	if code, _, e := s.run("up"); code != 0 {
+		t.Fatal(e)
+	}
+	if !s.dock.called("up -d --wait --remove-orphans --force-recreate") {
+		t.Fatal(s.dock.calls)
+	}
+}
+
+// Review C2: a failed re-up has already rewritten the mounted render/secrets/PKI, so the
+// running sandbox would keep going with half-replaced inputs; it is stopped instead (fail closed).
+func TestUpFailureStopsRunningSandbox(t *testing.T) {
+	s := upped(t)
+	s.dock.failOn = "compose.yaml build"
+	code, _, errOut := s.run("up")
+	if code != 2 || !strings.Contains(errOut, "stopped") {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	if !s.dock.called(" down") {
+		t.Fatalf("sandbox not stopped: %v", s.dock.calls)
+	}
+	if code, _, _ := s.run("drift"); code != 2 {
+		t.Fatalf("drift %d, want 2 (not up)", code)
 	}
 }
