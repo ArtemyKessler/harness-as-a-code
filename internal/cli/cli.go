@@ -2,18 +2,22 @@
 package cli
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
@@ -45,11 +49,56 @@ var renderers = map[string]func(*spec.Resolved, fs.FS) (render.FileSet, []render
 type Deps struct {
 	Resolvers  lock.Resolvers
 	HacVersion string
+
+	// sandbox commands
+	Docker      docker.Runner
+	Home        string // user's home directory (ssh config)
+	CacheHome   string // XDG cache home: per-sandbox state lives in <CacheHome>/hac/<project>
+	GitCache    string // git object cache shared with hac lock
+	UID, GID    int
+	Rand        io.Reader
+	Now         func() time.Time
+	Getenv      func(string) string
+	GitIdentity func(dir string) (name, email string)
+	Stdin       io.Reader
+	TTY         bool // stdin is a terminal
 }
 
 // Run executes hac with real resolvers and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
-	return RunWith(args, stdout, stderr, Deps{Resolvers: resolvers.Default(), HacVersion: version.Version})
+	return RunWith(args, stdout, stderr, DefaultDeps())
+}
+
+// DefaultDeps are the real outside-world dependencies.
+func DefaultDeps() Deps {
+	home, _ := os.UserHomeDir()
+	cacheHome := os.Getenv("XDG_CACHE_HOME")
+	if cacheHome == "" {
+		cacheHome = filepath.Join(home, ".cache")
+	}
+	userCache, err := os.UserCacheDir()
+	if err != nil {
+		userCache = os.TempDir()
+	}
+	st, _ := os.Stdin.Stat()
+	return Deps{
+		Resolvers: resolvers.Default(), HacVersion: version.Version,
+		Docker: docker.Exec(), Home: home, CacheHome: cacheHome, GitCache: filepath.Join(userCache, "hac", "git"),
+		UID: os.Getuid(), GID: os.Getgid(), Rand: rand.Reader, Now: time.Now, Getenv: os.Getenv,
+		GitIdentity: hostGitIdentity, Stdin: os.Stdin, TTY: st != nil && st.Mode()&os.ModeCharDevice != 0,
+	}
+}
+
+// hostGitIdentity reads user.name and user.email as git on the host sees them (spec §7.1.1).
+func hostGitIdentity(dir string) (string, string) {
+	get := func(k string) string {
+		out, err := exec.Command("git", "-C", dir, "config", "--get", k).Output()
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(out))
+	}
+	return get("user.name"), get("user.email")
 }
 
 // RunWith executes hac with the given dependencies.
@@ -189,6 +238,19 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 		Use: "init", Short: "Create a starter harness in this repository",
 		RunE: func(*cobra.Command, []string) error { return initRepo(dir, stdout) },
 	})
+
+	var o upOpts
+	upCmd := &cobra.Command{
+		Use: "up", Short: "Build and start the sandbox from harness.yaml and harness.lock",
+		RunE: func(c *cobra.Command, _ []string) error { return up(c.Context(), dir, d, o, stdout, stderr) },
+	}
+	upCmd.Flags().BoolVar(&o.build, "build", false, "build runtime.base locally instead of using the CI image")
+	upCmd.Flags().BoolVar(&o.accept, "accept-changes", false, "accept harness path changes made since the last hac up")
+	root.AddCommand(upCmd)
+	addSandboxCommands(root, &dir, d, stdout, stderr)
+
+	addInContainer(root, stderr)
+	addInContainerUnix(root, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError
@@ -351,7 +413,7 @@ func initRepo(dir string, stdout io.Writer) error {
 	gi := filepath.Join(dir, ".gitignore")
 	existing, _ := os.ReadFile(gi)
 	var add []string
-	for _, line := range []string{"harness.local.yaml", ".hac/"} {
+	for _, line := range []string{"harness.local.yaml", ".hac/", ".devcontainer/hac/"} {
 		if !slices.Contains(strings.Split(string(existing), "\n"), line) {
 			add = append(add, line)
 		}

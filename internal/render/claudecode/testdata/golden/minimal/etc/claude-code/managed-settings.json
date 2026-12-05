@@ -28,7 +28,13 @@
       "Edit(//workspace/**/AGENTS.md)",
       "Write(//workspace/**/AGENTS.md)",
       "Edit(//workspace/**/.agents/**)",
-      "Write(//workspace/**/.agents/**)"
+      "Write(//workspace/**/.agents/**)",
+      "Edit(//workspace/**/.devcontainer/**)",
+      "Write(//workspace/**/.devcontainer/**)",
+      "Edit(//workspace/**/.devcontainer.json)",
+      "Write(//workspace/**/.devcontainer.json)",
+      "Edit(//workspace/**/.vscode/**)",
+      "Write(//workspace/**/.vscode/**)"
     ],
     "defaultMode": "bypassPermissions"
   },
