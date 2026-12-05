@@ -121,6 +121,18 @@ func EnvoyRelay(c Component) []byte {
 	return marshal(m{"static_resources": m{"listeners": listeners, "clusters": clusters}})
 }
 
+// SSHRelayService publishes the agent's sshd on the host: Docker publishes no ports for a
+// container that is only on internal networks, and the agent is.
+const SSHRelayService = "ssh-relay"
+
+// SSHRelay is the relay's Envoy config: TCP 2222 → agent:2222 over agent-egress.
+func SSHRelay() []byte {
+	return marshal(m{"static_resources": m{
+		"listeners": []any{tcpListener("ssh", 2222, "agent-ssh", SSHRelayService)},
+		"clusters":  []any{strictDNS("agent-ssh", "agent", 2222)},
+	}})
+}
+
 // PKIDir is where egress-agent finds the registry leaf certificates.
 const PKIDir = "/etc/envoy/pki"
 

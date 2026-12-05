@@ -257,12 +257,13 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 			pr.gen[".hac/envoy/tcp-"+c.Service+".yaml"] = relay
 		}
 	}
+	pr.gen[".hac/envoy/"+sandbox.SSHRelayService+".yaml"] = sandbox.SSHRelay()
 	name, email := d.GitIdentity(p.root)
 	compose, err := sandbox.Compose(sandbox.Inputs{
 		Project: p.project, Root: p.root, StateDir: p.state, RenderDir: p.render,
 		Components: comps, AgentImage: sandbox.ImageTag("hac-agent-"+p.project, agentDF), MCPs: mcps,
 		Mounts: scan.Mounts, Git: gl, Volumes: e.Volumes, Agents: agentNames,
-		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0,
+		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
 	})
 	if err != nil {
 		return nil, err
@@ -558,7 +559,7 @@ func ensureSSHKey(p sandboxPaths) ([]byte, error) {
 }
 
 func sshPort(ctx context.Context, dk docker.Runner, p sandboxPaths) (int, error) {
-	out, err := dk.Output(ctx, docker.Compose(p.project, p.compose, "port", "agent", "2222")...)
+	out, err := dk.Output(ctx, docker.Compose(p.project, p.compose, "port", sandbox.SSHRelayService, "2222")...)
 	if err != nil {
 		return 0, err
 	}

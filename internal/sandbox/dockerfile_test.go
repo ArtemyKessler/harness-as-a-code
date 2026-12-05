@@ -26,6 +26,7 @@ func TestAgentDockerfileKeyLines(t *testing.T) {
 		"exec /usr/local/lib/hac/hac agent-exec claude-code",
 		"AllowTcpForwarding no", "AllowAgentForwarding no", "PermitTunnel no", "AuthorizedKeysFile /etc/hac/authorized_keys",
 		`ENTRYPOINT ["/usr/local/lib/hac/hac","sandbox-init"]`,
+		"usermod -p '*' agent", // "!" (locked) makes sshd refuse keys when UsePAM is off
 	} {
 		if !strings.Contains(d, want) {
 			t.Errorf("missing %q", want)

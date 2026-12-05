@@ -46,7 +46,7 @@ func (f *fakeDocker) Output(_ context.Context, args ...string) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(c, "image inspect"):
 		return []byte(`{"Entrypoint":["/srv"],"Cmd":["stdio"]}`), nil
-	case strings.Contains(c, " port agent 2222"):
+	case strings.Contains(c, " port ssh-relay 2222"):
 		return []byte("127.0.0.1:49153\n"), nil
 	case strings.Contains(c, "cat /var/lib/hac-ssh/ssh_host_ed25519_key.pub"):
 		return []byte("ssh-ed25519 AAAAC3NzaHOST root@sandbox\n"), nil
@@ -147,7 +147,7 @@ func TestUpHappyPath(t *testing.T) {
 	}
 	for _, p := range []string{".hac/compose.yaml", ".hac/build/agent.Dockerfile", ".hac/build/mcp-github.Dockerfile",
 		".hac/build/mcp-tool.Dockerfile", ".hac/envoy/agent.yaml", ".hac/envoy/tcp-agent.yaml", ".hac/envoy/mcp-github.yaml",
-		".hac/envoy/mcp-tool.yaml", ".devcontainer/hac/devcontainer.json",
+		".hac/envoy/mcp-tool.yaml", ".hac/envoy/ssh-relay.yaml", ".devcontainer/hac/devcontainer.json",
 		".hac/render/claude-code/etc/claude-code/managed-settings.json", ".hac/render/claude-code/home/agent/.claude/skills"} {
 		if _, err := os.Stat(filepath.Join(abs, p)); err != nil {
 			t.Errorf("missing %s", p)
@@ -340,6 +340,7 @@ const psHealthy = `{"Service":"agent","State":"running","Health":"healthy"}
 {"Service":"egress-mcp-github","State":"running","Health":""}
 {"Service":"mcp-tool","State":"running","Health":"healthy"}
 {"Service":"egress-mcp-tool","State":"running","Health":""}
+{"Service":"ssh-relay","State":"running","Health":""}
 `
 
 func upped(t *testing.T) *sbx {
@@ -485,5 +486,14 @@ func TestUpRefusesRootHost(t *testing.T) {
 	code, _, e := s.run("up")
 	if code != 2 || !strings.Contains(e, "as root") || len(s.dock.calls) != 0 {
 		t.Fatalf("code %d: %s\n%v", code, e, s.dock.calls)
+	}
+}
+
+// The SSH relay is part of the sandbox: drift reports it when it is down.
+func TestDriftSSHRelayDown(t *testing.T) {
+	s := upped(t)
+	s.dock.ps = strings.Replace(psHealthy, `"Service":"ssh-relay","State":"running"`, `"Service":"ssh-relay","State":"exited"`, 1)
+	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "ssh-relay") {
+		t.Fatalf("code %d: %s", code, out)
 	}
 }

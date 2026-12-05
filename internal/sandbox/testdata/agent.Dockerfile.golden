@@ -19,6 +19,7 @@ RUN set -e; getent group 1000 >/dev/null || groupadd -g 1000 agent; \
     if old="$(getent passwd 1000 | cut -d: -f1)" && [ -n "$old" ]; then \
       [ "$old" = agent ] || usermod -l agent -d /home/agent -m "$old"; usermod -g 1000 -s /bin/bash agent; \
     else useradd -m -d /home/agent -u 1000 -g 1000 -s /bin/bash agent; fi; \
+    usermod -p '*' agent; \
     mkdir -p /home/agent/.claude /home/agent/.codex /workspace /etc/hac /var/lib/hac-ssh; chown -R 1000:1000 /home/agent
 RUN printf 'Port 2222\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nAllowUsers agent\nAuthorizedKeysFile /etc/hac/authorized_keys\nHostKey /var/lib/hac-ssh/ssh_host_ed25519_key\nAllowTcpForwarding no\nAllowStreamLocalForwarding no\nPermitTunnel no\nX11Forwarding no\nAllowAgentForwarding no\nPermitUserEnvironment no\nSetEnv HAC_SANDBOX=1\n' > /etc/ssh/sshd_config.d/hac.conf
 ENV HAC_SANDBOX=1

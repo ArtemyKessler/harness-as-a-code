@@ -48,6 +48,7 @@ services:
             GIT_COMMITTER_NAME: Dev
             HAC_PROJECT: hac-app-12345678
             HAC_SANDBOX: "1"
+            HAC_VOLUMES: /workspace/node_modules:/home/agent/.cache
             HTTP_PROXY: http://egress-agent:3128
             HTTPS_PROXY: http://egress-agent:3128
             NO_PROXY: localhost,127.0.0.1,mcp-db,mcp-github
@@ -78,8 +79,6 @@ services:
             agent-tcp: {}
             link-db: {}
             link-github: {}
-        ports:
-            - 127.0.0.1::2222
         security_opt:
             - no-new-privileges:true
         volumes:
@@ -275,7 +274,7 @@ services:
             mcp-db-tcp: {}
         security_opt:
             - no-new-privileges:true
-        user: 65534:65534
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt
@@ -352,10 +351,40 @@ services:
             mcp-github-egress: {}
         security_opt:
             - no-new-privileges:true
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /state/secrets/github
               target: /run/hac/secrets
+              type: bind
+    ssh-relay:
+        cap_drop:
+            - ALL
+        command:
+            - -c
+            - /etc/envoy/envoy.yaml
+            - --log-level
+            - warn
+        image: docker.io/envoyproxy/envoy:v1.36.13@sha256:93e25ef06d87a908a1114e8dff9a2b3a3046fbbfda7e644d448d752332633de6
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: ssh
+        networks:
+            agent-egress: {}
+            outside: {}
+        ports:
+            - 127.0.0.1::2222
+        read_only: true
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        tmpfs:
+            - /tmp
+        user: 101:101
+        volumes:
+            - read_only: true
+              source: /wt/.hac/envoy/ssh-relay.yaml
+              target: /etc/envoy/envoy.yaml
               type: bind
     tcp-agent:
         cap_drop:

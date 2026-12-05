@@ -37,7 +37,7 @@ var fullIn = Inputs{
 	Volumes: []string{"node_modules", "~/.cache"},
 	Agents:  []string{"claude-code", "codex"},
 	GitName: "Dev", GitEmail: "dev@example.com",
-	Registries: true,
+	Registries: true, UID: 1000, GID: 1001,
 }
 
 func TestComposeGolden(t *testing.T) {
@@ -69,6 +69,8 @@ type composeDoc struct {
 			ReadOnly             bool `yaml:"read_only"`
 		} `yaml:"volumes"`
 		Environment map[string]string `yaml:"environment"`
+		User        string            `yaml:"user"`
+		Ports       []string          `yaml:"ports"`
 	} `yaml:"services"`
 }
 
@@ -113,7 +115,7 @@ func TestComposeIsolation(t *testing.T) {
 		}
 	}
 	for svc := range doc.Services {
-		if has(nets(svc), "outside") && !strings.HasPrefix(svc, "egress-") {
+		if has(nets(svc), "outside") && !strings.HasPrefix(svc, "egress-") && svc != SSHRelayService {
 			t.Errorf("%s is on outside", svc)
 		}
 		for _, v := range doc.Services[svc].Volumes {
@@ -159,5 +161,64 @@ func TestComposeNoSecretValues(t *testing.T) {
 		if _, ok := s.Environment["GITHUB_TOKEN"]; ok {
 			t.Errorf("%s has the secret in its environment", svc)
 		}
+	}
+}
+
+// MCP secrets are host files readable only by the host user, so every MCP runs as that user.
+func TestComposeMCPsRunAsHostUser(t *testing.T) {
+	b, _ := Compose(fullIn)
+	var doc composeDoc
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, svc := range []string{"mcp-db", "mcp-github"} {
+		if u := doc.Services[svc].User; u != "1000:1001" {
+			t.Errorf("%s runs as %q, want 1000:1001", svc, u)
+		}
+	}
+}
+
+// Docker publishes no ports for a container that is only on internal networks, so SSH reaches
+// the agent through a relay that sits on outside and agent-egress.
+func TestComposeSSHRelay(t *testing.T) {
+	for _, in := range []Inputs{minimalIn, fullIn} {
+		b, _ := Compose(in)
+		var doc composeDoc
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if p := doc.Services["agent"].Ports; len(p) != 0 {
+			t.Errorf("agent publishes %v", p)
+		}
+		r, ok := doc.Services[SSHRelayService]
+		if !ok {
+			t.Fatal("no ssh relay")
+		}
+		if len(r.Ports) != 1 || r.Ports[0] != "127.0.0.1::2222" {
+			t.Errorf("relay ports %v", r.Ports)
+		}
+		if len(r.Networks) != 2 || !hasKey(r.Networks, "outside") || !hasKey(r.Networks, "agent-egress") {
+			t.Errorf("relay networks %v", r.Networks)
+		}
+	}
+}
+
+func hasKey(mp map[string]any, k string) bool { _, ok := mp[k]; return ok }
+
+func TestSSHRelayEnvoy(t *testing.T) {
+	golden(t, "envoy-ssh-relay.golden.yaml", SSHRelay())
+	if !strings.Contains(string(SSHRelay()), "address: agent") {
+		t.Error("relay does not point at the agent")
+	}
+}
+
+func TestComposeAgentVolumesEnv(t *testing.T) {
+	b, _ := Compose(fullIn)
+	var doc composeDoc
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Services["agent"].Environment["HAC_VOLUMES"]; got != "/workspace/node_modules:/home/agent/.cache" {
+		t.Fatalf("HAC_VOLUMES %q", got)
 	}
 }

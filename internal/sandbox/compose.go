@@ -17,7 +17,7 @@ type MCPService struct {
 	Name      string   // service name without "mcp-"
 	Image     string   // tag of the derived image (ImageTag)
 	Workspace string   // "", "ro" or "rw" (from mounts)
-	Command   bool     // command MCP: harness/ mounted read-only, runs as 65534:65534
+	Command   bool     // command MCP: harness/ mounted read-only
 	Secrets   []string // names; values live in files under StateDir/secrets/<name>/
 }
 
@@ -33,6 +33,7 @@ type Inputs struct {
 	Agents                             []string // installed agents, for the rendered config mounts
 	GitName, GitEmail                  string
 	Registries                         bool // mount the sandbox CA (agent) and leaves (egress-agent)
+	UID, GID                           int  // host user: the agent image is built with it; MCPs run as it (their secrets are its files)
 }
 
 // AgentConfigMounts are the rendered paths each agent reads, mounted read-only (plan 1 contract).
@@ -159,6 +160,11 @@ func Compose(in Inputs) ([]byte, error) {
 		}
 	}
 
+	relay := envoyService(in, SSHRelayService, SSHRelayService+".yaml", m{"outside": m{}, "agent-egress": m{}}, nil)
+	relay["ports"] = []any{"127.0.0.1::2222"}
+	relay["labels"] = m{"dev.hac.project": in.Project, "dev.hac.role": "ssh"}
+	services[SSHRelayService] = relay
+
 	// agent
 	agentNets := m{"agent-egress": m{}}
 	if len(in.Components[0].TCP()) > 0 {
@@ -183,10 +189,15 @@ func Compose(in Inputs) ([]byte, error) {
 		}
 	}
 	topVols := m{"ssh": m{"name": in.Project + "-ssh"}}
+	var targets []string
 	for _, v := range in.Volumes {
 		slug := VolumeSlug(v)
 		topVols[slug] = m{"name": in.Project + "-" + slug}
 		vols = append(vols, m{"type": "volume", "source": slug, "target": VolumeTarget(v)})
+		targets = append(targets, VolumeTarget(v))
+	}
+	if len(targets) > 0 {
+		env[incontainer.VolumesEnv] = strings.Join(targets, ":")
 	}
 	vols = append(vols, m{"type": "volume", "source": "ssh", "target": "/var/lib/hac-ssh"},
 		bind(path.Join(in.StateDir, "ssh", "authorized_keys"), "/etc/hac/authorized_keys", true))
@@ -202,7 +213,6 @@ func Compose(in Inputs) ([]byte, error) {
 		"init": true, "hostname": "sandbox",
 		"cap_add":  []any{"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID", "SYS_CHROOT"},
 		"networks": agentNets, "environment": env, "volumes": vols,
-		"ports":       []any{"127.0.0.1::2222"},
 		"healthcheck": m{"test": []any{"CMD", "/usr/local/lib/hac/hac", "probe", "tcp://127.0.0.1:2222"}, "interval": "5s", "timeout": "3s", "retries": 30},
 		"labels":      m{"dev.hac.project": in.Project, "dev.hac.role": "agent"},
 	}, nil)
@@ -240,9 +250,7 @@ func Compose(in Inputs) ([]byte, error) {
 		if len(mv) > 0 {
 			svcDef["volumes"] = mv
 		}
-		if s.Command {
-			svcDef["user"] = "65534:65534"
-		}
+		svcDef["user"] = fmt.Sprintf("%d:%d", in.UID, in.GID)
 		services[svc] = with(svcDef, nil)
 	}
 	return marshal(m{"name": in.Project, "services": services, "networks": networks, "volumes": topVols}), nil

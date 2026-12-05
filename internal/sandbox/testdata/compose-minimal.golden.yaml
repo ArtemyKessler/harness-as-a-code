@@ -52,8 +52,6 @@ services:
             dev.hac.role: agent
         networks:
             agent-egress: {}
-        ports:
-            - 127.0.0.1::2222
         security_opt:
             - no-new-privileges:true
         volumes:
@@ -120,6 +118,35 @@ services:
         volumes:
             - read_only: true
               source: /repo/.hac/envoy/agent.yaml
+              target: /etc/envoy/envoy.yaml
+              type: bind
+    ssh-relay:
+        cap_drop:
+            - ALL
+        command:
+            - -c
+            - /etc/envoy/envoy.yaml
+            - --log-level
+            - warn
+        image: docker.io/envoyproxy/envoy:v1.36.13@sha256:93e25ef06d87a908a1114e8dff9a2b3a3046fbbfda7e644d448d752332633de6
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: ssh
+        networks:
+            agent-egress: {}
+            outside: {}
+        ports:
+            - 127.0.0.1::2222
+        read_only: true
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        tmpfs:
+            - /tmp
+        user: 101:101
+        volumes:
+            - read_only: true
+              source: /repo/.hac/envoy/ssh-relay.yaml
               target: /etc/envoy/envoy.yaml
               type: bind
 volumes:
