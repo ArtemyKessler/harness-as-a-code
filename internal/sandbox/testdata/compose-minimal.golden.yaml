@@ -30,6 +30,9 @@ services:
             GIT_AUTHOR_NAME: Dev
             GIT_COMMITTER_EMAIL: dev@example.com
             GIT_COMMITTER_NAME: Dev
+            GIT_CONFIG_COUNT: "1"
+            GIT_CONFIG_KEY_0: core.hooksPath
+            GIT_CONFIG_VALUE_0: /usr/local/lib/hac/git-hooks
             HAC_AGENTS: ""
             HAC_AUDIT_URL: http://mcp-harness:8080/audit
             HAC_LOCAL_HASH: ""

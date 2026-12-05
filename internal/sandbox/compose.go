@@ -201,9 +201,12 @@ func Compose(in Inputs) ([]byte, error) {
 		pins = append(pins, a+"@"+in.AgentVersions[a])
 	}
 	env["HAC_AGENTS"] = strings.Join(pins, ",")
+	// every git hook goes through the dispatcher, which runs the repository's own hook and adds
+	// the Harness-* trailers to agent commits; env config outranks the repository's core.hooksPath
+	env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "core.hooksPath", incontainer.GitHooksDir
 	if in.Git.Worktree {
 		// the other worktrees' paths do not exist in the sandbox: never prune them (review I4)
-		env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "gc.worktreePruneExpire", "never"
+		env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"] = "2", "gc.worktreePruneExpire", "never"
 	}
 	env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_NAME"] = in.GitName, in.GitName
 	env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"] = in.GitEmail, in.GitEmail

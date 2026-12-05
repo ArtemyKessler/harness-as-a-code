@@ -33,6 +33,16 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 	})
 	root.AddCommand(hook)
 	root.AddCommand(&cobra.Command{
+		Use: "git-hook <name> [args...]", Hidden: true, Args: cobra.MinimumNArgs(1), DisableFlagParsing: true,
+		Short: "Dispatch a git hook: the repository's hook, then Harness trailers on agent commits",
+		RunE: func(_ *cobra.Command, args []string) error {
+			if code := incontainer.GitHook(args[0], args[1:], os.Stdin, stdout, stderr); code != 0 {
+				return exitError{code}
+			}
+			return nil
+		},
+	})
+	root.AddCommand(&cobra.Command{
 		Use: "agent-exec <agent> [args...]", Hidden: true, Args: cobra.MinimumNArgs(1),
 		DisableFlagParsing: true,
 		Short:              "Run an agent CLI under the one-agent lock",

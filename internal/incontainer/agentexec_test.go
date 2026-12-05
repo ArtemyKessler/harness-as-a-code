@@ -16,6 +16,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("HAC_TEST_GITHOOK") == "1" && len(os.Args) > 2 && os.Args[1] == "git-hook" {
+		os.Exit(GitHook(os.Args[2], os.Args[3:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if os.Getenv("HAC_TEST_AGENTEXEC") == "1" {
 		dir := os.Getenv("HAC_TEST_DIR")
 		err := AgentExec(filepath.Join(dir, "agent.lock"), filepath.Join(dir, "real"), "claude-code", []string{"30"},
