@@ -15,7 +15,7 @@ var minimalIn = Inputs{
 	Components: []Component{{Service: "agent", Egress: []spec.Dest{{Host: "api.anthropic.com", Port: 443}}}},
 	AgentImage: "hac-agent-hac-app-12345678:0123456789ab",
 	Mounts:     []string{".hac", "harness.lock", "harness.yaml"},
-	Git:        GitLayout{GitDir: "/repo/.git", CommonDir: "/repo/.git"},
+	Git:        GitLayout{DotGit: "/repo/.git", GitDir: "/repo/.git", CommonDir: "/repo/.git"},
 	Agents:     []string{"claude-code"},
 	GitName:    "Dev", GitEmail: "dev@example.com",
 }
@@ -33,7 +33,8 @@ var fullIn = Inputs{
 		{Name: "github", Image: "hac-mcp-hac-app-12345678-github:bbbbbbbbbbbb", Secrets: []string{"GITHUB_TOKEN"}},
 	},
 	Mounts:  []string{".claude", ".hac", "harness", "harness.lock", "harness.yaml", "sub/AGENTS.md"},
-	Git:     GitLayout{GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true},
+	Git: GitLayout{DotGit: "/wt/.git", GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true,
+		InGitDir: "/repo/.git/worktrees/wt", InCommonDir: "/repo/.git"},
 	Volumes: []string{"node_modules", "~/.cache"},
 	Agents:  []string{"claude-code", "codex"},
 	GitName: "Dev", GitEmail: "dev@example.com",
@@ -220,5 +221,67 @@ func TestComposeAgentVolumesEnv(t *testing.T) {
 	}
 	if got := doc.Services["agent"].Environment["HAC_VOLUMES"]; got != "/workspace/node_modules:/home/agent/.cache" {
 		t.Fatalf("HAC_VOLUMES %q", got)
+	}
+}
+
+type mountsOf map[string]struct {
+	Source string
+	RO     bool
+}
+
+func agentMounts(t *testing.T, in Inputs) mountsOf {
+	t.Helper()
+	b, _ := Compose(in)
+	var doc composeDoc
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	out := mountsOf{}
+	for _, v := range doc.Services["agent"].Volumes {
+		out[v.Target] = struct {
+			Source string
+			RO     bool
+		}{v.Source, v.ReadOnly}
+	}
+	return out
+}
+
+// Review C1: .git must be a mountpoint (a directory holding mounts cannot be renamed, so the
+// agent cannot swap in its own .git), and a worktree's links to its git dirs are read-only.
+func TestComposeGitLinksPinned(t *testing.T) {
+	m := agentMounts(t, minimalIn)
+	if g, ok := m["/workspace/.git"]; !ok || g.Source != "/repo/.git" || g.RO {
+		t.Errorf("plain .git not self-mounted rw: %v", m)
+	}
+	m = agentMounts(t, fullIn)
+	for target, src := range map[string]string{
+		"/workspace/.git": "/wt/.git", "/repo/.git/worktrees/wt/commondir": "/repo/.git/worktrees/wt/commondir",
+		"/repo/.git/worktrees/wt/gitdir": "/repo/.git/worktrees/wt/gitdir",
+	} {
+		if g, ok := m[target]; !ok || g.Source != src || !g.RO {
+			t.Errorf("%s: %+v", target, g)
+		}
+	}
+	rel := fullIn
+	rel.Git = GitLayout{DotGit: "/home/u/wt/.git", GitDir: "/home/u/repo/.git/worktrees/wt", CommonDir: "/home/u/repo/.git", Worktree: true,
+		InGitDir: "/repo/.git/worktrees/wt", InCommonDir: "/repo/.git"}
+	m = agentMounts(t, rel)
+	if g := m["/repo/.git"]; g.Source != "/home/u/repo/.git" || g.RO {
+		t.Errorf("relative worktree: common dir not at its in-container path: %v", m)
+	}
+	if g := m["/repo/.git/hooks"]; g.Source != "/home/u/repo/.git/hooks" || !g.RO {
+		t.Errorf("relative worktree hooks: %+v", g)
+	}
+}
+
+// Review I4: inside the sandbox the other worktrees' paths do not exist, so a prune would
+// delete their admin dirs from the shared common dir.
+func TestComposeWorktreeNoPrune(t *testing.T) {
+	b, _ := Compose(fullIn)
+	var doc composeDoc
+	yaml.Unmarshal(b, &doc)
+	env := doc.Services["agent"].Environment
+	if env["GIT_CONFIG_KEY_0"] != "gc.worktreePruneExpire" || env["GIT_CONFIG_VALUE_0"] != "never" || env["GIT_CONFIG_COUNT"] != "1" {
+		t.Errorf("env %v", env)
 	}
 }

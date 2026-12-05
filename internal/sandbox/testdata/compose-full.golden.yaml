@@ -46,6 +46,9 @@ services:
             GIT_AUTHOR_NAME: Dev
             GIT_COMMITTER_EMAIL: dev@example.com
             GIT_COMMITTER_NAME: Dev
+            GIT_CONFIG_COUNT: "1"
+            GIT_CONFIG_KEY_0: gc.worktreePruneExpire
+            GIT_CONFIG_VALUE_0: never
             HAC_PROJECT: hac-app-12345678
             HAC_SANDBOX: "1"
             HAC_VOLUMES: /workspace/node_modules:/home/agent/.cache
@@ -109,6 +112,10 @@ services:
               source: /wt/sub/AGENTS.md
               target: /workspace/sub/AGENTS.md
               type: bind
+            - read_only: true
+              source: /wt/.git
+              target: /workspace/.git
+              type: bind
             - source: /repo/.git
               target: /repo/.git
               type: bind
@@ -119,6 +126,14 @@ services:
             - read_only: true
               source: /repo/.git/config
               target: /repo/.git/config
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/commondir
+              target: /repo/.git/worktrees/wt/commondir
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/gitdir
+              target: /repo/.git/worktrees/wt/gitdir
               type: bind
             - read_only: true
               source: /repo/.git/worktrees/wt/config.worktree
@@ -305,6 +320,10 @@ services:
               target: /workspace/sub/AGENTS.md
               type: bind
             - read_only: true
+              source: /wt/.git
+              target: /workspace/.git
+              type: bind
+            - read_only: true
               source: /repo/.git
               target: /repo/.git
               type: bind
@@ -315,6 +334,14 @@ services:
             - read_only: true
               source: /repo/.git/config
               target: /repo/.git/config
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/commondir
+              target: /repo/.git/worktrees/wt/commondir
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/gitdir
+              target: /repo/.git/worktrees/wt/gitdir
               type: bind
             - read_only: true
               source: /repo/.git/worktrees/wt/config.worktree

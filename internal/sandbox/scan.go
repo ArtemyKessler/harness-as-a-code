@@ -127,25 +127,56 @@ func scanLink(fsys fs.FS, p string, res *ScanResult, mounted func(string) bool) 
 			res.Mounts = append(res.Mounts, m)
 		}
 	}
+	return res.hashTree(fsys, rel, st)
+}
+
+// Protect makes an existing repository path harness: mounted read-only and hashed into the
+// baseline (used for files the host's git runs or reads, review C1).
+func (r *ScanResult) Protect(fsys fs.FS, p string) error {
+	st, err := fs.Stat(fsys, p)
+	if err != nil {
+		return nil
+	}
+	covered := false
+	for _, m := range r.Mounts {
+		if p == m || strings.HasPrefix(p, m+"/") {
+			covered = true
+		}
+	}
+	if !covered {
+		r.Mounts = append(r.Mounts, p)
+		slices.Sort(r.Mounts)
+	}
+	return r.hashTree(fsys, p, st)
+}
+
+func (r *ScanResult) hashTree(fsys fs.FS, p string, st fs.FileInfo) error {
 	hash := func(f string) error {
-		if _, ok := res.Baseline[f]; ok {
+		if _, ok := r.Baseline[f]; ok {
 			return nil
 		}
 		h, err := lock.HashFile(fsys, f)
 		if err == nil {
-			res.Baseline[f] = h
+			r.Baseline[f] = h
 		}
 		return err
 	}
 	if !st.IsDir() {
 		if st.Mode().IsRegular() {
-			return hash(rel)
+			return hash(p)
 		}
 		return nil
 	}
-	return fs.WalkDir(fsys, rel, func(f string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
+	return fs.WalkDir(fsys, p, func(f string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			r.Baseline[f] = "symlink"
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
 		}
 		return hash(f)
 	})

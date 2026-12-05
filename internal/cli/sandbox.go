@@ -191,6 +191,16 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	if err != nil {
 		return nil, err
 	}
+	gitFiles, err := gitRepoPaths(p.root, gl)
+	if err != nil {
+		return nil, err
+	}
+	rootFS := sandbox.DirFS(p.root)
+	for _, f := range gitFiles {
+		if err := scan.Protect(rootFS, f); err != nil {
+			return nil, err
+		}
+	}
 	gb, err := sandbox.GitBaseline(hostFS, gl)
 	if err != nil {
 		return nil, err
@@ -306,6 +316,68 @@ func checkDockerVersion(ctx context.Context, dk docker.Runner) error {
 		return fmt.Errorf("Docker %s is too old: the sandbox needs Docker %d or newer (older versions resolve DNS from internal networks through the host)", v, minDockerMajor)
 	}
 	return nil
+}
+
+// hookManagers are tools whose git hook runs what a repository file declares.
+var hookManagers = map[string][]string{
+	"pre-commit": {".pre-commit-config.yaml"},
+	"lefthook":   {"lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".lefthook-local.yml"},
+}
+
+// gitRepoPaths lists working-tree files that the host's git runs or reads as config (review C1):
+// the core.hooksPath directory, [include]d config files and the config of hook managers that the
+// installed hooks hand off to. hac up treats them as harness: read-only in the sandbox, in the baseline.
+func gitRepoPaths(root string, g sandbox.GitLayout) ([]string, error) {
+	inside := func(p string) (string, bool) {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
+		r, err := filepath.Rel(root, filepath.Clean(p))
+		if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) ||
+			r == ".git" || strings.HasPrefix(r, ".git"+string(filepath.Separator)) {
+			return "", false
+		}
+		return filepath.ToSlash(r), true
+	}
+	var out []string
+	list, err := exec.Command("git", "-C", root, "config", "--show-origin", "--null", "--list").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git config --list in %s: %w", root, err)
+	}
+	fields := strings.Split(string(list), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if f, ok := strings.CutPrefix(fields[i], "file:"); ok {
+			if r, ok := inside(f); ok && !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	if hp, err := exec.Command("git", "-C", root, "config", "--get", "core.hooksPath").Output(); err == nil {
+		if v := strings.TrimSpace(string(hp)); v != "" && !strings.HasPrefix(v, "~") {
+			if r, ok := inside(v); ok && !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	hooks, _ := os.ReadDir(filepath.Join(g.CommonDir, "hooks"))
+	for _, h := range hooks {
+		if h.IsDir() || strings.HasSuffix(h.Name(), ".sample") {
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(g.CommonDir, "hooks", h.Name()))
+		for tool, files := range hookManagers {
+			if !strings.Contains(string(b), tool) {
+				continue
+			}
+			for _, f := range files {
+				if _, err := os.Stat(filepath.Join(root, f)); err == nil && !slices.Contains(out, f) {
+					out = append(out, f)
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // baselineFile keeps the accepted harness baseline across hac down (review C3): a sandbox that

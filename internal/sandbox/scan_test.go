@@ -60,7 +60,7 @@ func TestDiffAddedModifiedRemoved(t *testing.T) {
 func TestReadGitLayoutPlain(t *testing.T) {
 	fs := fstest.MapFS{"repo/.git/HEAD": {Data: []byte("ref: refs/heads/main\n")}}
 	g, err := ReadGitLayout(fs, "/repo")
-	if err != nil || g != (GitLayout{GitDir: "/repo/.git", CommonDir: "/repo/.git"}) {
+	if err != nil || g != (GitLayout{DotGit: "/repo/.git", GitDir: "/repo/.git", CommonDir: "/repo/.git"}) {
 		t.Fatal(g, err)
 	}
 }
@@ -72,11 +72,15 @@ func TestReadGitLayoutWorktree(t *testing.T) {
 		"repo/.git/config":                 {Data: []byte("[core]\n")},
 	}
 	g, err := ReadGitLayout(fs, "/wt")
-	if err != nil || g != (GitLayout{GitDir: "/repo/.git/worktrees/w1", CommonDir: "/repo/.git", Worktree: true}) {
+	if err != nil || g != (GitLayout{DotGit: "/wt/.git", GitDir: "/repo/.git/worktrees/w1", CommonDir: "/repo/.git", Worktree: true,
+		InGitDir: "/repo/.git/worktrees/w1", InCommonDir: "/repo/.git"}) {
 		t.Fatal(g, err)
 	}
-	rel := fstest.MapFS{"wt/.git": {Data: []byte("gitdir: ../repo/.git/worktrees/w1\n")}, "repo/.git/worktrees/w1/commondir": {Data: []byte("../..\n")}}
-	if g, err := ReadGitLayout(rel, "/wt"); err != nil || g.CommonDir != "/repo/.git" {
+	// review I4: a relative link (worktree.useRelativePaths) resolves from /workspace in the container
+	rel := fstest.MapFS{"home/u/wt/.git": {Data: []byte("gitdir: ../repo/.git/worktrees/w1\n")}, "home/u/repo/.git/worktrees/w1/commondir": {Data: []byte("../..\n")}}
+	g, err = ReadGitLayout(rel, "/home/u/wt")
+	if err != nil || g.CommonDir != "/home/u/repo/.git" || g.GitDir != "/home/u/repo/.git/worktrees/w1" ||
+		g.InCommonDir != "/repo/.git" || g.InGitDir != "/repo/.git/worktrees/w1" {
 		t.Fatal(g, err)
 	}
 	if _, err := ReadGitLayout(fstest.MapFS{}, "/none"); err == nil {
@@ -153,5 +157,23 @@ func TestScanDirFSReadsLinks(t *testing.T) {
 	r, err := Scan(DirFS(dir), nil)
 	if err != nil || r.Baseline["CLAUDE.md"] != "symlink:AGENTS.md" || !slices.Contains(r.Mounts, "CLAUDE.md") {
 		t.Fatalf("%v %v %v", err, r.Baseline, r.Mounts)
+	}
+}
+
+// Review C1: the files that redirect git to another config are harness too.
+func TestGitBaselineLinks(t *testing.T) {
+	plain := fstest.MapFS{"repo/.git/config": {Data: []byte("[core]\n")}, "repo/.git/commondir": {Data: []byte("evil\n")}}
+	b, _ := GitBaseline(plain, GitLayout{DotGit: "/repo/.git", GitDir: "/repo/.git", CommonDir: "/repo/.git"})
+	if !strings.HasPrefix(b[".git/commondir"], "sha256:") {
+		t.Errorf("planted commondir not recorded: %v", b)
+	}
+	wt := fstest.MapFS{"wt/.git": {Data: []byte("gitdir: /repo/.git/worktrees/w1\n")},
+		"repo/.git/worktrees/w1/commondir": {Data: []byte("../..\n")}, "repo/.git/worktrees/w1/gitdir": {Data: []byte("/wt/.git\n")}}
+	g, _ := ReadGitLayout(wt, "/wt")
+	b, _ = GitBaseline(wt, g)
+	for _, k := range []string{".git", ".git/worktree/commondir", ".git/worktree/gitdir"} {
+		if !strings.HasPrefix(b[k], "sha256:") {
+			t.Errorf("%s not recorded: %v", k, b)
+		}
 	}
 }

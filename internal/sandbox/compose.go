@@ -101,17 +101,21 @@ func workspaceMounts(in Inputs, ro bool) []any {
 	}
 	g := in.Git
 	if !g.Worktree {
-		return append(vs, bind(path.Join(g.CommonDir, "hooks"), render.WorkspacePath(".git/hooks"), true),
+		// .git self-mounted: a directory holding mounts cannot be renamed (review C1)
+		return append(vs, bind(g.GitDir, render.WorkspacePath(".git"), ro),
+			bind(path.Join(g.CommonDir, "hooks"), render.WorkspacePath(".git/hooks"), true),
 			bind(path.Join(g.CommonDir, "config"), render.WorkspacePath(".git/config"), true))
 	}
-	vs = append(vs, bind(g.CommonDir, g.CommonDir, ro))
+	vs = append(vs, bind(g.DotGit, render.WorkspacePath(".git"), true), bind(g.CommonDir, g.InCommonDir, ro))
 	if !strings.HasPrefix(g.GitDir, g.CommonDir+"/") {
-		vs = append(vs, bind(g.GitDir, g.GitDir, ro))
+		vs = append(vs, bind(g.GitDir, g.InGitDir, ro))
 	}
-	vs = append(vs, bind(path.Join(g.CommonDir, "hooks"), path.Join(g.CommonDir, "hooks"), true),
-		bind(path.Join(g.CommonDir, "config"), path.Join(g.CommonDir, "config"), true))
+	vs = append(vs, bind(path.Join(g.CommonDir, "hooks"), path.Join(g.InCommonDir, "hooks"), true),
+		bind(path.Join(g.CommonDir, "config"), path.Join(g.InCommonDir, "config"), true),
+		bind(path.Join(g.GitDir, "commondir"), path.Join(g.InGitDir, "commondir"), true),
+		bind(path.Join(g.GitDir, "gitdir"), path.Join(g.InGitDir, "gitdir"), true))
 	if g.WorktreeConfig {
-		vs = append(vs, bind(path.Join(g.GitDir, "config.worktree"), path.Join(g.GitDir, "config.worktree"), true))
+		vs = append(vs, bind(path.Join(g.GitDir, "config.worktree"), path.Join(g.InGitDir, "config.worktree"), true))
 	}
 	return vs
 }
@@ -178,6 +182,10 @@ func Compose(in Inputs) ([]byte, error) {
 	}
 	env := proxyEnv("agent", mcpHosts)
 	env["HAC_SANDBOX"], env["HAC_PROJECT"] = "1", in.Project
+	if in.Git.Worktree {
+		// the other worktrees' paths do not exist in the sandbox: never prune them (review I4)
+		env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "gc.worktreePruneExpire", "never"
+	}
 	env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_NAME"] = in.GitName, in.GitName
 	env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"] = in.GitEmail, in.GitEmail
 	vols := workspaceMounts(in, false)
