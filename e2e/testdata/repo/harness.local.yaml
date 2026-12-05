@@ -1,0 +1,3 @@
+version: 1
+secrets:
+  ECHO_TOKEN: { env: ECHO_TOKEN }

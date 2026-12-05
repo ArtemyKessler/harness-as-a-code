@@ -1,0 +1,24 @@
+# Fake "internet" for the e2e tests: answers "ok" to any HTTP request on 443 and 5432.
+static_resources:
+  listeners:
+  - name: l443
+    address: { socket_address: { address: 0.0.0.0, port_value: 443 } }
+    filter_chains: &ok
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: upstream
+          http_filters:
+          - name: envoy.filters.http.router
+            typed_config: { "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router }
+          route_config:
+            virtual_hosts:
+            - name: all
+              domains: ["*"]
+              routes:
+              - match: { prefix: "/" }
+                direct_response: { status: 200, body: { inline_string: "ok" } }
+  - name: l5432
+    address: { socket_address: { address: 0.0.0.0, port_value: 5432 } }
+    filter_chains: *ok

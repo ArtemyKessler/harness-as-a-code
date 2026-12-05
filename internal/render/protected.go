@@ -15,4 +15,7 @@ var ProtectedPaths = []string{
 	"**/CLAUDE.md",
 	"**/AGENTS.md",
 	"**/.agents/**",
+	"**/.devcontainer/**",
+	"**/.devcontainer.json",
+	"**/.vscode/**",
 }

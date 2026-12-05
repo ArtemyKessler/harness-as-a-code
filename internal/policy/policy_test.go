@@ -131,3 +131,28 @@ func TestLocalUnpinnedImage(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyNetworkInvalid(t *testing.T) {
+	vs := check(t, map[string]string{"harness.yaml": `version: 1
+agents: { claude-code: { version: "2.x" } }
+network: { egress: ["https://x.com"], registries: ["registry.npmjs.org/x"] }
+mcp:
+  gh: { image: "ghcr.io/x/y:1", network: ["10.0.0.1"] }
+`})
+	for _, p := range []string{"network.egress[0]", "network.registries[0]", "mcp.gh.network[0]"} {
+		if !has(vs, "network.invalid", p) {
+			t.Errorf("want network.invalid at %s, got %v", p, vs)
+		}
+	}
+}
+
+func TestPolicyMCPName(t *testing.T) {
+	vs := check(t, map[string]string{"harness.yaml": `version: 1
+agents: { claude-code: { version: "2.x" } }
+mcp:
+  GitHub: { image: "ghcr.io/x/y:1", network: [] }
+`})
+	if !has(vs, "policy.mcp-name", "mcp.GitHub") {
+		t.Fatalf("want policy.mcp-name, got %v", vs)
+	}
+}

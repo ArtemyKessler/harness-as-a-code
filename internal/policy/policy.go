@@ -56,6 +56,23 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 			add("local.unpinned", "mcp."+n+".image", "personal MCP images are not locked: pin them as image@sha256:<digest>")
 		}
 	}
+	dests := func(field string, list []string) {
+		for i, d := range list {
+			if _, err := spec.ParseDest(d); err != nil {
+				add("network.invalid", fmt.Sprintf("%s[%d]", field, i), err.Error())
+			}
+		}
+	}
+	dests("network.egress", e.Network.Egress)
+	dests("network.registries", e.Network.Registries)
+	for _, n := range names {
+		if _, err := spec.MCPServiceName(n); err != nil {
+			add("policy.mcp-name", "mcp."+n, err.Error())
+		}
+		if nw := e.MCP[n].Network; nw != nil {
+			dests("mcp."+n+".network", *nw)
+		}
+	}
 	for _, h := range e.Network.Registries {
 		if slices.Contains(e.Network.Egress, h) {
 			add("policy.registry-in-egress", "network.egress", fmt.Sprintf("%s is a registry: list it only under network.registries (read-only)", h))

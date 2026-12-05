@@ -56,13 +56,12 @@ func Instructions(r *spec.Resolved, fsys fs.FS) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// CopySkills copies local skill directories under dstRoot/<basename>/; remote skills produce a warning.
+// CopySkills copies local skill directories under dstRoot/<basename>/; git skills are left to hac up.
 func CopySkills(r *spec.Resolved, fsys fs.FS, agent, dstRoot string, out FileSet) ([]Warning, error) {
 	var warns []Warning
 	for _, s := range r.Expanded.Skills {
 		if spec.IsRemote(s) {
-			warns = append(warns, Warning{Agent: agent, Feature: "skills.git", Msg: s + ": resolved by hac lock (plan 2)"})
-			continue
+			continue // materialized from harness.lock by hac up
 		}
 		base := path.Base(s)
 		err := fs.WalkDir(fsys, s, func(p string, d fs.DirEntry, err error) error {

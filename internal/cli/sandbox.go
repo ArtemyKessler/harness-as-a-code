@@ -1,0 +1,757 @@
+package cli
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
+	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render/claudecode"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render/codex"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/version"
+)
+
+// State is what hac up leaves in the host state dir; drift compares against it.
+type State struct {
+	Project     string           `json:"project"`
+	LockHash    string           `json:"lockHash"`
+	ComposeHash string           `json:"composeHash"`
+	Baseline    sandbox.Baseline `json:"baseline"`
+	LocalBuild  bool             `json:"localBuild"`
+	SSHPort     int              `json:"sshPort"`
+	// ImageCommands records each image MCP's Entrypoint+Cmd so drift re-renders without Docker.
+	ImageCommands map[string][]string `json:"imageCommands,omitempty"`
+}
+
+// ExitCodeError carries the exit code of a command run in the sandbox.
+type ExitCodeError struct{ Code int }
+
+func (e *ExitCodeError) Error() string { return fmt.Sprintf("exit status %d", e.Code) }
+
+// exitCodeOf maps a failed docker exec to its exit code (0 when err is not an exit status).
+func exitCodeOf(err error) int {
+	var ee *exec.ExitError
+	var ce *ExitCodeError
+	switch {
+	case errors.As(err, &ee):
+		return ee.ExitCode()
+	case errors.As(err, &ce):
+		return ce.Code
+	}
+	return 0
+}
+
+type upOpts struct{ build, accept bool }
+
+// sandboxPaths are the host paths of one sandbox.
+type sandboxPaths struct {
+	root, project, state, hac, render, compose string
+}
+
+func pathsFor(dir string, d Deps) (sandboxPaths, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return sandboxPaths{}, err
+	}
+	project := sandbox.ProjectName(root)
+	hac := filepath.Join(root, ".hac")
+	return sandboxPaths{root: root, project: project, state: sandbox.StateDir(d.CacheHome, project), hac: hac,
+		render: filepath.Join(hac, "render"), compose: filepath.Join(hac, "compose.yaml")}, nil
+}
+
+func step(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var ee exitError
+	if errors.As(err, &ee) {
+		return err
+	}
+	return fmt.Errorf("up: %s: %w", name, err)
+}
+
+func violation(w io.Writer, rule, p, msg string) error {
+	return report(w, []spec.Violation{{Rule: rule, Path: p, Msg: msg}})
+}
+
+// generatedFiles is everything hac up writes into the repository besides .hac/render.
+type generatedFiles map[string][]byte // repo-relative path → content
+
+// prepared is the result of the offline part of hac up, shared with drift.
+type prepared struct {
+	paths      sandboxPaths
+	r          *spec.Resolved
+	l          *lock.Lock
+	lockBytes  []byte
+	baseline   sandbox.Baseline
+	gen        generatedFiles
+	render     map[string]render.FileSet
+	snapshot   plan.Snapshot
+	components []sandbox.Component
+	localBuild bool
+	baseDF     string // runtime.base Dockerfile (repo path) when built locally
+	baseTag    string
+	images     map[string]string // mcp name → pulled image ref (image MCPs)
+}
+
+// prepare resolves, verifies and renders without touching Docker. imageCmd answers the
+// Entrypoint+Cmd of an MCP image (docker inspect in up, the recorded value in drift).
+func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref string) ([]string, error)) (*prepared, error) {
+	p, err := pathsFor(dir, d)
+	if err != nil {
+		return nil, err
+	}
+	r, fsys, vs, err := resolve(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := report(stdout, vs); err != nil {
+		return nil, err
+	}
+	lb, err := os.ReadFile(filepath.Join(p.root, lock.FileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, violation(stdout, "lock.absent", lock.FileName, "no harness.lock: run hac lock")
+	}
+	if err != nil {
+		return nil, err
+	}
+	l, err := lock.Parse(lb)
+	if err != nil {
+		return nil, err
+	}
+	lvs, _ := lock.Verify(r, fsys, l, d.HacVersion)
+	if err := report(stdout, lvs); err != nil {
+		return nil, err
+	}
+	comps, err := sandbox.Components(r)
+	if err != nil {
+		return nil, err
+	}
+	pr := &prepared{paths: p, r: r, l: l, lockBytes: lb, components: comps, gen: generatedFiles{}, images: map[string]string{}}
+	e := r.Effective
+
+	base := sandbox.DefaultBase
+	if rb := e.Runtime.Base; rb != "" {
+		if !o.build {
+			return nil, violation(stdout, "runtime.local-build", "runtime.base",
+				"runtime image is built by CI (plan 6); run hac up --build to build it locally")
+		}
+		df, err := fs.ReadFile(fsys, path.Clean(rb))
+		if err != nil {
+			return nil, err
+		}
+		pr.localBuild, pr.baseDF = true, path.Clean(rb)
+		pr.baseTag = sandbox.ImageTag("hac-base-"+p.project, df)
+		base = pr.baseTag
+	}
+
+	// protected paths and git
+	var skip []string
+	for _, v := range e.Volumes {
+		if !strings.HasPrefix(v, "~/") {
+			skip = append(skip, path.Clean(v))
+		}
+	}
+	scan, err := sandbox.Scan(sandbox.DirFS(p.root), skip)
+	if err != nil {
+		return nil, err
+	}
+	// up writes .hac/ and .devcontainer/hac/ before compose starts, so they are always
+	// mounted; adding them here keeps the compose file identical on the first up and later.
+	for _, g := range []string{".hac", ".devcontainer"} {
+		if !slices.Contains(scan.Mounts, g) {
+			scan.Mounts = append(scan.Mounts, g)
+		}
+	}
+	slices.Sort(scan.Mounts)
+	hostFS := os.DirFS("/")
+	gl, err := sandbox.ReadGitLayout(hostFS, filepath.ToSlash(p.root))
+	if err != nil {
+		return nil, err
+	}
+	gitFiles, err := gitRepoPaths(p.root, gl)
+	if err != nil {
+		return nil, err
+	}
+	rootFS := sandbox.DirFS(p.root)
+	for _, f := range gitFiles {
+		if err := scan.Protect(rootFS, f); err != nil {
+			return nil, err
+		}
+	}
+	gb, err := sandbox.GitBaseline(hostFS, gl)
+	if err != nil {
+		return nil, err
+	}
+	pr.baseline = scan.Baseline
+	for k, v := range gb {
+		pr.baseline[k] = v
+	}
+
+	files, snap, err := build(r, fsys, l)
+	if err != nil {
+		return nil, err
+	}
+	pr.render, pr.snapshot = files, snap
+
+	// images and Dockerfiles
+	var agents []sandbox.AgentInstall
+	var agentNames []string
+	for a := range e.Agents {
+		pin := l.Agents[a]
+		agents = append(agents, sandbox.AgentInstall{Agent: a, Package: pin.Package, Version: pin.Version})
+		agentNames = append(agentNames, a)
+	}
+	slices.SortFunc(agents, func(x, y sandbox.AgentInstall) int { return strings.Compare(x.Agent, y.Agent) })
+	slices.Sort(agentNames)
+	agentDF := sandbox.AgentDockerfile(sandbox.AgentImage{Base: base, Runtime: version.RuntimeImage, Agents: agents, UID: d.UID, GID: d.GID})
+	pr.gen[".hac/build/agent.Dockerfile"] = agentDF
+
+	var mcps []sandbox.MCPService
+	for _, name := range sortedKeys(e.MCP) {
+		m := e.MCP[name]
+		svc := sandbox.MCPService{Name: name, Secrets: slices.Clone(m.Secrets)}
+		for _, mt := range m.Mounts {
+			svc.Workspace = strings.TrimPrefix(mt, "workspace:")
+		}
+		mi := sandbox.MCPImage{Runtime: version.RuntimeImage}
+		if m.Image != "" {
+			ref := m.Image
+			if !strings.Contains(ref, "@sha256:") {
+				ref += "@" + l.Images["mcp:"+name].Digest
+			}
+			pr.images[name] = ref
+			cmd, err := imageCmd(ref)
+			if err != nil {
+				return nil, err
+			}
+			mi.From, mi.Command = ref, cmd
+		} else {
+			svc.Command = true
+			mi.From, mi.Command = base, []string{render.WorkspacePath(path.Clean(m.Command))}
+		}
+		df, err := sandbox.MCPDockerfile(mi)
+		if err != nil {
+			return nil, fmt.Errorf("mcp %s: %w", name, err)
+		}
+		pr.gen[".hac/build/mcp-"+name+".Dockerfile"] = df
+		svc.Image = sandbox.ImageTag("hac-mcp-"+p.project+"-"+name, df)
+		mcps = append(mcps, svc)
+	}
+
+	for _, c := range comps {
+		pr.gen[".hac/envoy/"+c.Service+".yaml"] = sandbox.Envoy(c)
+		if relay := sandbox.EnvoyRelay(c); relay != nil {
+			pr.gen[".hac/envoy/tcp-"+c.Service+".yaml"] = relay
+		}
+	}
+	pr.gen[".hac/envoy/"+sandbox.SSHRelayService+".yaml"] = sandbox.SSHRelay()
+	name, email := d.GitIdentity(p.root)
+	compose, err := sandbox.Compose(sandbox.Inputs{
+		Project: p.project, Root: p.root, StateDir: p.state, RenderDir: p.render,
+		Components: comps, AgentImage: sandbox.ImageTag("hac-agent-"+p.project, agentDF), MCPs: mcps,
+		Mounts: scan.Mounts, Git: gl, Volumes: e.Volumes, Agents: agentNames,
+		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	pr.gen[".hac/compose.yaml"] = compose
+	pr.gen[".devcontainer/hac/devcontainer.json"] = sandbox.Devcontainer(p.project)
+	return pr, nil
+}
+
+func sortedKeys[V any](mp map[string]V) []string {
+	out := make([]string, 0, len(mp))
+	for k := range mp {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func sha(b []byte) string {
+	s := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+// minDockerMajor: before Docker 26 the embedded DNS server forwards queries from internal
+// networks to the host's resolvers, so a sandboxed process could exfiltrate over DNS (review I2).
+const minDockerMajor = 26
+
+func checkDockerVersion(ctx context.Context, dk docker.Runner) error {
+	out, err := dk.Output(ctx, "version", "--format", "{{.Server.Version}}")
+	if err != nil {
+		return err
+	}
+	v := strings.TrimSpace(string(out))
+	major, _, _ := strings.Cut(v, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return fmt.Errorf("unexpected Docker server version %q", v)
+	}
+	if n < minDockerMajor {
+		return fmt.Errorf("Docker %s is too old: the sandbox needs Docker %d or newer (older versions resolve DNS from internal networks through the host)", v, minDockerMajor)
+	}
+	return nil
+}
+
+// hookManagers are tools whose git hook runs what a repository file declares.
+var hookManagers = map[string][]string{
+	"pre-commit": {".pre-commit-config.yaml"},
+	"lefthook":   {"lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".lefthook-local.yml"},
+}
+
+// gitRepoPaths lists working-tree files that the host's git runs or reads as config (review C1):
+// the core.hooksPath directory, [include]d config files and the config of hook managers that the
+// installed hooks hand off to. hac up treats them as harness: read-only in the sandbox, in the baseline.
+func gitRepoPaths(root string, g sandbox.GitLayout) ([]string, error) {
+	inside := func(p string) (string, bool) {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
+		r, err := filepath.Rel(root, filepath.Clean(p))
+		if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) ||
+			r == ".git" || strings.HasPrefix(r, ".git"+string(filepath.Separator)) {
+			return "", false
+		}
+		return filepath.ToSlash(r), true
+	}
+	var out []string
+	list, err := exec.Command("git", "-C", root, "config", "--show-origin", "--null", "--list").Output()
+	if err != nil {
+		return nil, fmt.Errorf("git config --list in %s: %w", root, err)
+	}
+	fields := strings.Split(string(list), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if f, ok := strings.CutPrefix(fields[i], "file:"); ok {
+			if r, ok := inside(f); ok && !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	if hp, err := exec.Command("git", "-C", root, "config", "--get", "core.hooksPath").Output(); err == nil {
+		if v := strings.TrimSpace(string(hp)); v != "" && !strings.HasPrefix(v, "~") {
+			if r, ok := inside(v); ok && !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	hooks, _ := os.ReadDir(filepath.Join(g.CommonDir, "hooks"))
+	for _, h := range hooks {
+		if h.IsDir() || strings.HasSuffix(h.Name(), ".sample") {
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(g.CommonDir, "hooks", h.Name()))
+		for tool, files := range hookManagers {
+			if !strings.Contains(string(b), tool) {
+				continue
+			}
+			for _, f := range files {
+				if _, err := os.Stat(filepath.Join(root, f)); err == nil && !slices.Contains(out, f) {
+					out = append(out, f)
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// baselineFile keeps the accepted harness baseline across hac down (review C3): a sandbox that
+// is down must not let the next up adopt changes nobody reviewed. Only up --accept-changes moves it.
+const baselineFile = "baseline.json"
+
+// loadBaseline returns the last accepted baseline, falling back to state.json of older versions.
+func loadBaseline(stateDir string) (sandbox.Baseline, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, baselineFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		st, err := loadState(stateDir)
+		if err != nil || st == nil {
+			return nil, err
+		}
+		return st.Baseline, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var bl sandbox.Baseline
+	if err := json.Unmarshal(b, &bl); err != nil {
+		return nil, fmt.Errorf("%s: %w", baselineFile, err)
+	}
+	return bl, nil
+}
+
+func loadState(stateDir string) (*State, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, "state.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var s State
+	return &s, json.Unmarshal(b, &s)
+}
+
+func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Writer) (err error) {
+	if d.UID == 0 {
+		fmt.Fprintln(stderr, "hac up: refusing to run the agent as root: the agent user takes the host UID (0 here); run hac as a regular user")
+		return exitError{2}
+	}
+	dk := d.Docker
+	quiet := docker.IO{Stdout: stderr, Stderr: stderr}
+	cmds := map[string][]string{}
+	pr, err := prepare(dir, d, o, stdout, func(ref string) ([]string, error) {
+		if err := dk.Run(ctx, quiet, "pull", ref); err != nil {
+			return nil, fmt.Errorf("pull %s: %w", ref, err)
+		}
+		c, err := docker.ImageCommand(ctx, dk, ref)
+		cmds[ref] = c
+		return c, err
+	})
+	if err != nil {
+		return step("prepare", err)
+	}
+	p, e := pr.paths, pr.r.Effective
+	if err := checkDockerVersion(ctx, dk); err != nil {
+		return step("docker", err)
+	}
+
+	prev, err := loadBaseline(p.state)
+	if err != nil {
+		return step("state", err)
+	}
+	if prev != nil {
+		if changes := sandbox.Diff(prev, pr.baseline); len(changes) > 0 {
+			fmt.Fprintln(stdout, "harness paths changed since the last hac up (review them; the agent may have made them):")
+			for _, c := range changes {
+				fmt.Fprintf(stdout, "  %s %s\n", c.Kind, c.Path)
+			}
+			if !o.accept {
+				fmt.Fprintln(stdout, "run hac up --accept-changes to accept them")
+				return exitError{ExitViolations}
+			}
+		}
+	}
+
+	// accepted (no changes, or --accept-changes); the agent's wrapper checks against it too
+	if err := os.MkdirAll(p.state, 0o700); err != nil {
+		return step("state", err)
+	}
+	if err := writeAtomic(filepath.Join(p.state, baselineFile), render.JSON(pr.baseline)); err != nil {
+		return step("state", err)
+	}
+
+	// From here on the mounted inputs (render, secrets, PKI) are being replaced under a possibly
+	// running sandbox. If up fails part way, stop the sandbox rather than leave it running on
+	// half-replaced inputs (review C2): fail closed.
+	defer func() {
+		if err == nil {
+			return
+		}
+		_ = dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "down")...)
+		_ = os.Remove(filepath.Join(p.state, "state.json"))
+		fmt.Fprintln(stderr, "hac up: failed after updating the sandbox inputs, so the sandbox was stopped; fix the error and run hac up again")
+	}()
+
+	// render, git skills, mount points
+	if err := writeRender(p.render, pr.render, pr.snapshot); err != nil {
+		return step("render", err)
+	}
+	for _, s := range pr.r.Expanded.Skills {
+		if !spec.IsRemote(s) {
+			continue
+		}
+		pin, ok := pr.l.Skills[s]
+		if !ok {
+			return violation(stdout, "skills.unlocked", s, "personal git skills are not supported yet; move it to harness.yaml and run hac lock")
+		}
+		url, _, err := lock.SplitGitRef(s)
+		if err != nil {
+			return step("skills", err)
+		}
+		for _, a := range sortedKeys(e.Agents) {
+			dst := filepath.Join(p.render, a, filepath.FromSlash(skillsDirs[a]))
+			if _, err := resolvers.Materialize(d.GitCache, url, pin.Commit, pin.SHA256, dst); err != nil {
+				if strings.Contains(err.Error(), "already exists") {
+					return violation(stdout, "skills.collision", s, err.Error())
+				}
+				return step("skills", err)
+			}
+		}
+	}
+	for _, a := range sortedKeys(e.Agents) {
+		for _, mp := range sandbox.AgentConfigMounts[a] {
+			full := filepath.Join(p.render, a, filepath.FromSlash(mp))
+			if _, err := os.Stat(full); errors.Is(err, fs.ErrNotExist) && path.Ext(mp) == "" {
+				if err := os.MkdirAll(full, 0o755); err != nil {
+					return step("render", err)
+				}
+			}
+		}
+	}
+
+	// host state: pki, secrets, ssh key
+	if err := os.MkdirAll(p.state, 0o755); err != nil {
+		return step("state", err)
+	}
+	if regs := pr.components[0].Registries; len(regs) > 0 {
+		if err := ensurePKI(p, d, regs); err != nil {
+			return step("pki", err)
+		}
+	}
+	if err := writeSecrets(p, d, e, stdout); err != nil {
+		return err
+	}
+	pub, err := ensureSSHKey(p)
+	if err != nil {
+		return step("ssh", err)
+	}
+	if err := os.WriteFile(filepath.Join(p.state, "ssh", "authorized_keys"), pub, 0o644); err != nil {
+		return step("ssh", err)
+	}
+
+	// generated files
+	for rel, b := range pr.gen {
+		full := filepath.Join(p.root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return step("write", err)
+		}
+		if err := os.WriteFile(full, b, 0o644); err != nil {
+			return step("write", err)
+		}
+	}
+
+	// docker
+	if pr.localBuild {
+		df := filepath.Join(p.root, filepath.FromSlash(pr.baseDF))
+		if err := dk.Run(ctx, quiet, "build", "-f", df, "-t", pr.baseTag, filepath.Dir(df)); err != nil {
+			return step("build base", err)
+		}
+	}
+	if err := dk.Run(ctx, quiet, "pull", sandbox.EnvoyImage); err != nil {
+		return step("pull", err)
+	}
+	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "build")...); err != nil {
+		return step("build", err)
+	}
+	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans", "--force-recreate")...); err != nil {
+		return step("start", err)
+	}
+	port, err := sshPort(ctx, dk, p)
+	if err != nil {
+		return step("ssh", err)
+	}
+	hostKey, err := dk.Output(ctx, docker.Compose(p.project, p.compose, "exec", "-T", "agent", "cat", "/var/lib/hac-ssh/ssh_host_ed25519_key.pub")...)
+	if err != nil {
+		return step("ssh", err)
+	}
+	if err := writeSSHConfig(p, d, port, hostKey, stdout); err != nil {
+		return step("ssh", err)
+	}
+
+	st := State{Project: p.project, LockHash: sha(pr.lockBytes), ComposeHash: sha(pr.gen[".hac/compose.yaml"]),
+		Baseline: pr.baseline, LocalBuild: pr.localBuild, SSHPort: port, ImageCommands: cmds}
+	if err := writeAtomic(filepath.Join(p.state, "state.json"), render.JSON(st)); err != nil {
+		return step("state", err)
+	}
+	local := 0
+	for _, l := range pr.r.Origin {
+		if l == spec.LayerLocal {
+			local++
+		}
+	}
+	fmt.Fprintf(stdout, "sandbox %s is up\n  lock     %s\n  ssh      ssh %s\n  personal %d local: item(s)\n", p.project, st.LockHash, p.project, local)
+	if pr.localBuild {
+		fmt.Fprintln(stdout, "  runtime  local-build (not the CI image)")
+	}
+	return nil
+}
+
+// skillsDirs is where each agent reads skills (git skills are materialized there).
+var skillsDirs = map[string]string{claudecode.Agent: claudecode.SkillsDir, codex.Agent: codex.SkillsDir}
+
+func ensurePKI(p sandboxPaths, d Deps, hosts []string) error {
+	dir := filepath.Join(p.state, "pki")
+	if old, err := sandbox.LoadPKI(os.DirFS(p.state), "pki"); err == nil && old.Covers(hosts, d.Now()) {
+		return nil
+	}
+	pk, err := sandbox.NewPKI(d.Rand, d.Now(), p.project, hosts)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "leaves")); err != nil {
+		return err
+	}
+	for name, b := range pk.Files() {
+		full := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644) // leaf keys are read by the envoy user (uid 101)
+		if name == "ca.key" {
+			mode = 0o600
+		}
+		if err := os.WriteFile(full, b, mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(full, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeSecrets materializes each MCP's declared secrets from its personal-layer source.
+func writeSecrets(p sandboxPaths, d Deps, e spec.Harness, stdout io.Writer) error {
+	root := filepath.Join(p.state, "secrets")
+	if err := os.RemoveAll(root); err != nil {
+		return step("secrets", err)
+	}
+	for _, name := range sortedKeys(e.MCP) {
+		for _, sec := range e.MCP[name].Secrets {
+			src, ok := e.Secrets[sec]
+			if !ok || (src.Env == "" && src.File == "") {
+				return violation(stdout, "secrets.missing", "mcp."+name+".secrets",
+					fmt.Sprintf("mcp %s: secret %s has no source in harness.local.yaml", name, sec))
+			}
+			var val string
+			if src.Env != "" {
+				val = d.Getenv(src.Env)
+			} else {
+				f := src.File
+				if rest, ok := strings.CutPrefix(f, "~/"); ok {
+					f = filepath.Join(d.Home, rest)
+				}
+				b, err := os.ReadFile(f)
+				if err != nil {
+					return step("secrets", fmt.Errorf("mcp %s: secret %s: %w", name, sec, err))
+				}
+				val = strings.TrimRight(string(b), "\n")
+			}
+			if val == "" {
+				return violation(stdout, "secrets.missing", "mcp."+name+".secrets", fmt.Sprintf("mcp %s: secret %s is empty", name, sec))
+			}
+			dir := filepath.Join(root, name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return step("secrets", err)
+			}
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return step("secrets", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, sec), []byte(val), 0o600); err != nil {
+				return step("secrets", err)
+			}
+		}
+	}
+	return nil
+}
+
+func ensureSSHKey(p sandboxPaths) ([]byte, error) {
+	dir := filepath.Join(p.state, "ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	keyPath := filepath.Join(dir, "id_ed25519")
+	if b, err := os.ReadFile(keyPath + ".pub"); err == nil {
+		return b, nil
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
+	blk, err := ssh.MarshalPrivateKey(priv, "hac sandbox "+p.project)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(blk), 0o600); err != nil {
+		return nil, err
+	}
+	sp, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	b := ssh.MarshalAuthorizedKey(sp)
+	return b, os.WriteFile(keyPath+".pub", b, 0o644)
+}
+
+func sshPort(ctx context.Context, dk docker.Runner, p sandboxPaths) (int, error) {
+	out, err := dk.Output(ctx, docker.Compose(p.project, p.compose, "port", sandbox.SSHRelayService, "2222")...)
+	if err != nil {
+		return 0, err
+	}
+	s := strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0])
+	i := strings.LastIndexByte(s, ':')
+	port, err := strconv.Atoi(s[i+1:])
+	if err != nil {
+		return 0, fmt.Errorf("unexpected port %q", s)
+	}
+	return port, nil
+}
+
+const sshInclude = "Include ~/.config/hac/ssh/config.d/*\n"
+
+func sshEntryPath(d Deps, project string) string {
+	return filepath.Join(d.Home, ".config", "hac", "ssh", "config.d", project)
+}
+
+func writeSSHConfig(p sandboxPaths, d Deps, port int, hostKey []byte, stdout io.Writer) error {
+	f := strings.Fields(string(hostKey))
+	if len(f) < 2 {
+		return fmt.Errorf("unexpected host key %q", hostKey)
+	}
+	kh := filepath.Join(p.state, "ssh", "known_hosts")
+	if err := os.WriteFile(kh, []byte(fmt.Sprintf("[127.0.0.1]:%d %s %s\n", port, f[0], f[1])), 0o644); err != nil {
+		return err
+	}
+	entry := fmt.Sprintf("# %s\nHost %s\n  HostName 127.0.0.1\n  Port %d\n  User agent\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n",
+		render.GeneratedHeader, p.project, port, filepath.Join(p.state, "ssh", "id_ed25519"), kh)
+	ep := sshEntryPath(d, p.project)
+	if err := os.MkdirAll(filepath.Dir(ep), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(ep, []byte(entry), 0o644); err != nil {
+		return err
+	}
+	cfg := filepath.Join(d.Home, ".ssh", "config")
+	old, err := os.ReadFile(cfg)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if strings.Contains(string(old), strings.TrimSpace(sshInclude)) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+		return err
+	}
+	if len(old) > 0 {
+		if err := os.WriteFile(cfg+".hac-bak", old, 0o600); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(stdout, "added %q to the top of %s (backup: %s.hac-bak)\n", strings.TrimSpace(sshInclude), cfg, cfg)
+	return os.WriteFile(cfg, append([]byte(sshInclude), old...), 0o600)
+}
