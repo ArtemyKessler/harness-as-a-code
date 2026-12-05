@@ -10,6 +10,10 @@ import (
 // Version is the running hac version; "dev" for local builds.
 var Version = "dev"
 
+// RuntimeImage is the image holding the linux hac binary copied into sandbox containers
+// (built by `make runtime-image`; release builds set a digest-pinned ref).
+var RuntimeImage = "hac-runtime:dev"
+
 // Compatible reports whether a running hac may use a lock written by lockVer:
 // major.minor must match (spec Q14). A "dev" build is always allowed.
 func Compatible(lockVer, running string) error {

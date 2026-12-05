@@ -191,6 +191,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	})
 
 	addInContainer(root, stderr)
+	addInContainerUnix(root, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError

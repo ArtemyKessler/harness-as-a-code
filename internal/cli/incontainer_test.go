@@ -3,7 +3,11 @@ package cli
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/version"
 )
 
 func TestProbeCommand(t *testing.T) {
@@ -20,5 +24,24 @@ func TestProbeCommand(t *testing.T) {
 func TestMCPBridgeNeedsCommand(t *testing.T) {
 	if code, _, _ := run("mcp-bridge"); code != ExitUsage {
 		t.Fatalf("code %d", code)
+	}
+}
+
+func TestHookProtectPathsCommand(t *testing.T) {
+	r, w, _ := os.Pipe()
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old }()
+	w.WriteString(`{"tool_name":"Write","tool_input":{"file_path":"/workspace/harness.yaml"}}`)
+	w.Close()
+	code, _, errOut := run("hook", "protect-paths")
+	if code != 2 || !strings.Contains(errOut, "harness.yaml is part of the harness") {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+}
+
+func TestRuntimeImageDefault(t *testing.T) {
+	if version.RuntimeImage != "hac-runtime:dev" {
+		t.Fatal(version.RuntimeImage)
 	}
 }
