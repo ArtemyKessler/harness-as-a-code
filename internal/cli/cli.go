@@ -190,6 +190,8 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 		RunE: func(*cobra.Command, []string) error { return initRepo(dir, stdout) },
 	})
 
+	addInContainer(root, stderr)
+
 	if err := root.Execute(); err != nil {
 		var ee exitError
 		if errors.As(err, &ee) {
