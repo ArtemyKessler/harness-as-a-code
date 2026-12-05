@@ -38,6 +38,39 @@
     ],
     "defaultMode": "bypassPermissions"
   },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/protect-paths"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/audit-hook"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/audit-hook"
+          }
+        ]
+      }
+    ]
+  },
   "env": {
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "HAC_SANDBOX": "1"

@@ -17,16 +17,27 @@ const (
 	typeDFPHTTP  = "type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig"
 	typeDFPClust = "type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig"
 	typeStdout   = "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog"
+	typeFileLog  = "type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog"
 )
 
-func accessLog(svc string) []any {
-	return []any{m{"name": "envoy.access_loggers.stdout", "typed_config": m{
-		"@type": typeStdout,
-		"log_format": m{"json_format": m{
-			"service": svc, "authority": "%REQ(:AUTHORITY)%", "method": "%REQ(:METHOD)%",
-			"upstream": "%UPSTREAM_HOST%", "code": "%RESPONSE_CODE%", "flags": "%RESPONSE_FLAGS%",
-		}},
-	}}}
+// ProxyLogDir is where every Envoy writes its JSON access log (bind of <repo>/.hac/logs/proxy).
+const ProxyLogDir = "/var/log/hac"
+
+// RequestHint ends every egress denial: the agent learns how to ask for access.
+const RequestHint = "to request access, call the harness MCP tool request_change\n"
+
+// accessLog logs to stdout and to <ProxyLogDir>/<container>.jsonl, read by hac logs.
+func accessLog(svc, container string) []any {
+	format := m{"json_format": m{
+		"service": svc, "authority": "%REQ(:AUTHORITY)%", "method": "%REQ(:METHOD)%",
+		"upstream": "%UPSTREAM_HOST%", "code": "%RESPONSE_CODE%", "flags": "%RESPONSE_FLAGS%",
+		"start_time": "%START_TIME%",
+	}}
+	return []any{
+		m{"name": "envoy.access_loggers.stdout", "typed_config": m{"@type": typeStdout, "log_format": format}},
+		m{"name": "envoy.access_loggers.file", "typed_config": m{"@type": typeFileLog,
+			"path": ProxyLogDir + "/" + container + ".jsonl", "log_format": format}},
+	}
 }
 
 func dnsCache() m { return m{"name": "egress", "dns_lookup_family": "V4_ONLY"} }
@@ -50,10 +61,10 @@ func strictDNS(name, host string, port int) m {
 			m{"endpoint": m{"address": addr(host, port)}}}}}}}
 }
 
-func tcpListener(name string, port int, cluster, svc string) m {
+func tcpListener(name string, port int, cluster, svc, container string) m {
 	return m{"name": name, "address": addr("0.0.0.0", port), "filter_chains": []any{m{"filters": []any{
 		m{"name": "envoy.filters.network.tcp_proxy", "typed_config": m{
-			"@type": typeTCP, "stat_prefix": name, "cluster": cluster, "access_log": accessLog(svc)}}}}}}
+			"@type": typeTCP, "stat_prefix": name, "cluster": cluster, "access_log": accessLog(svc, container)}}}}}}
 }
 
 // Envoy renders the egress proxy bootstrap for one component (spec §7.2).
@@ -78,8 +89,8 @@ func Envoy(c Component) []byte {
 	notAllowed := m{"filter": m{"and_filter": m{"filters": []any{
 		m{"status_code_filter": m{"comparison": m{"op": "EQ", "value": m{"default_value": 403, "runtime_key": "hac_deny"}}}},
 		m{"header_filter": m{"header": m{"name": ":method", "string_match": m{"exact": "CONNECT"}}}}}}},
-		"body_format_override": m{"text_format": "hac: %REQ(:AUTHORITY)% is not in the egress allowlist of " + c.Service + "\n"}}
-	hcm := m{"@type": typeHCM, "stat_prefix": "connect", "access_log": accessLog(c.Service),
+		"body_format_override": m{"text_format": "hac: %REQ(:AUTHORITY)% is not in the egress allowlist of " + c.Service + "\n" + RequestHint}}
+	hcm := m{"@type": typeHCM, "stat_prefix": "connect", "access_log": accessLog(c.Service, "egress-"+c.Service),
 		"local_reply_config": m{"mappers": []any{notAllowed}},
 		"route_config":       m{"name": "egress", "virtual_hosts": vhosts},
 		"upgrade_configs":    []any{m{"upgrade_type": "CONNECT"}},
@@ -93,7 +104,7 @@ func Envoy(c Component) []byte {
 		"cluster_type": m{"name": "envoy.clusters.dynamic_forward_proxy", "typed_config": m{"@type": typeDFPClust, "dns_cache_config": dnsCache()}}}}
 	for _, d := range c.TCP() {
 		name := fmt.Sprintf("tcp-%s-%d", d.Host, d.Port)
-		listeners = append(listeners, tcpListener(name, d.Port, name, c.Service))
+		listeners = append(listeners, tcpListener(name, d.Port, name, c.Service, "egress-"+c.Service))
 		clusters = append(clusters, strictDNS(name, d.Host, d.Port))
 	}
 	if len(c.Registries) > 0 {
@@ -115,7 +126,7 @@ func EnvoyRelay(c Component) []byte {
 	var listeners, clusters []any
 	for _, d := range tcp {
 		name := fmt.Sprintf("relay-%d", d.Port)
-		listeners = append(listeners, tcpListener(name, d.Port, name, c.Service))
+		listeners = append(listeners, tcpListener(name, d.Port, name, c.Service, "tcp-"+c.Service))
 		clusters = append(clusters, strictDNS(name, "egress-"+c.Service, d.Port))
 	}
 	return marshal(m{"static_resources": m{"listeners": listeners, "clusters": clusters}})
@@ -128,7 +139,7 @@ const SSHRelayService = "ssh-relay"
 // SSHRelay is the relay's Envoy config: TCP 2222 → agent:2222 over agent-egress.
 func SSHRelay() []byte {
 	return marshal(m{"static_resources": m{
-		"listeners": []any{tcpListener("ssh", 2222, "agent-ssh", SSHRelayService)},
+		"listeners": []any{tcpListener("ssh", 2222, "agent-ssh", SSHRelayService, SSHRelayService)},
 		"clusters":  []any{strictDNS("agent-ssh", "agent", 2222)},
 	}})
 }
@@ -145,9 +156,9 @@ func registryMITM(c Component) (m, []any) {
 		routes := []any{
 			m{"match": m{"prefix": "/", "headers": []any{m{"name": ":method",
 				"string_match": m{"safe_regex": m{"regex": "GET|HEAD"}}}}}, "route": m{"cluster": up, "timeout": "300s"}},
-			m{"match": m{"prefix": "/"}, "direct_response": deny("hac: registry " + h + " is read-only in the sandbox (only GET and HEAD)\n")},
+			m{"match": m{"prefix": "/"}, "direct_response": deny("hac: registry " + h + " is read-only in the sandbox (only GET and HEAD)\n" + RequestHint)},
 		}
-		hcm := m{"@type": typeHCM, "stat_prefix": "registry", "access_log": accessLog(c.Service),
+		hcm := m{"@type": typeHCM, "stat_prefix": "registry", "access_log": accessLog(c.Service, "egress-"+c.Service),
 			"route_config": m{"name": "registry", "virtual_hosts": []any{m{"name": h, "domains": []any{"*"}, "routes": routes}}},
 			"http_filters": []any{m{"name": "envoy.filters.http.router", "typed_config": m{"@type": typeRouter}}}}
 		chains = append(chains, m{

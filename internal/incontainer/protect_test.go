@@ -49,7 +49,20 @@ func TestProtectPaths(t *testing.T) {
 func TestProtectPathsReason(t *testing.T) {
 	var errb bytes.Buffer
 	ProtectPaths(strings.NewReader(fileInput("Edit", "/workspace/harness.yaml")), &errb)
-	if want := "hac: harness.yaml is part of the harness and read-only in the sandbox; ask a human for a harness change\n"; errb.String() != want {
+	if want := "hac: harness.yaml is part of the harness and read-only in the sandbox; ask for a harness change with the harness MCP tool request_change\n"; errb.String() != want {
 		t.Fatalf("%q", errb.String())
+	}
+}
+
+func TestProtectPathsHint(t *testing.T) {
+	for _, in := range []string{
+		`{"tool_name":"Write","tool_input":{"file_path":"/workspace/harness.yaml"}}`,
+		`{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"/workspace/harness/x.ipynb"}}`,
+	} {
+		var e strings.Builder
+		if code := ProtectPaths(strings.NewReader(in), &e); code != 2 ||
+			!strings.HasSuffix(strings.TrimSpace(e.String()), "; ask for a harness change with the harness MCP tool request_change") {
+			t.Fatalf("%s: code %d: %s", in, code, e.String())
+		}
 	}
 }

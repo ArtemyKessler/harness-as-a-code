@@ -69,6 +69,9 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 		if _, err := spec.MCPServiceName(n); err != nil {
 			add("policy.mcp-name", "mcp."+n, err.Error())
 		}
+		if n == render.HarnessMCP {
+			add("policy.mcp-name", "mcp."+n, "reserved for the hac harness MCP")
+		}
 		if nw := e.MCP[n].Network; nw != nil {
 			dests("mcp."+n+".network", *nw)
 		}

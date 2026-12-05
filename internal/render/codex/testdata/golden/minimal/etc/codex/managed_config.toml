@@ -8,3 +8,7 @@ memories = false
 [shell_environment_policy]
 [shell_environment_policy.set]
 HAC_SANDBOX = '1'
+
+[mcp_servers]
+[mcp_servers.harness]
+url = 'http://mcp-harness:8080/mcp'

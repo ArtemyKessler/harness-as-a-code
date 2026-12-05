@@ -219,8 +219,10 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	// images and Dockerfiles
 	var agents []sandbox.AgentInstall
 	var agentNames []string
+	agentVersions := map[string]string{}
 	for a := range e.Agents {
 		pin := l.Agents[a]
+		agentVersions[a] = pin.Version
 		agents = append(agents, sandbox.AgentInstall{Agent: a, Package: pin.Package, Version: pin.Version})
 		agentNames = append(agentNames, a)
 	}
@@ -274,6 +276,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		Components: comps, AgentImage: sandbox.ImageTag("hac-agent-"+p.project, agentDF), MCPs: mcps,
 		Mounts: scan.Mounts, Git: gl, Volumes: e.Volumes, Agents: agentNames,
 		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
+		LockHash: sha(pr.lockBytes), LocalHash: localHash(p.root), AgentVersions: agentVersions,
 	})
 	if err != nil {
 		return nil, err
@@ -281,6 +284,15 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	pr.gen[".hac/compose.yaml"] = compose
 	pr.gen[".devcontainer/hac/devcontainer.json"] = sandbox.Devcontainer(p.project)
 	return pr, nil
+}
+
+// localHash is the sha256 of harness.local.yaml, "" when there is none.
+func localHash(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, "harness.local.yaml"))
+	if err != nil {
+		return ""
+	}
+	return sha(b)
 }
 
 func sortedKeys[V any](mp map[string]V) []string {
@@ -464,6 +476,12 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := writeAtomic(filepath.Join(p.state, baselineFile), render.JSON(pr.baseline)); err != nil {
 		return step("state", err)
 	}
+	// written only by mcp-harness and the Envoys (as the host user); bind sources must exist
+	for _, dir := range []string{".hac/requests", ".hac/logs/proxy"} {
+		if err := os.MkdirAll(filepath.Join(p.root, filepath.FromSlash(dir)), 0o755); err != nil {
+			return step("state", err)
+		}
+	}
 
 	// From here on the mounted inputs (render, secrets, PKI) are being replaced under a possibly
 	// running sandbox. If up fails part way, stop the sandbox rather than leave it running on
@@ -597,6 +615,12 @@ var skillsDirs = map[string]string{claudecode.Agent: claudecode.SkillsDir, codex
 func ensurePKI(p sandboxPaths, d Deps, hosts []string) error {
 	dir := filepath.Join(p.state, "pki")
 	if old, err := sandbox.LoadPKI(os.DirFS(p.state), "pki"); err == nil && old.Covers(hosts, d.Now()) {
+		keys, _ := filepath.Glob(filepath.Join(dir, "leaves", "*.key")) // 0644 before plan 4
+		for _, k := range keys {
+			if err := os.Chmod(k, 0o600); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	pk, err := sandbox.NewPKI(d.Rand, d.Now(), p.project, hosts)
@@ -611,8 +635,8 @@ func ensurePKI(p sandboxPaths, d Deps, hosts []string) error {
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		mode := os.FileMode(0o644) // leaf keys are read by the envoy user (uid 101)
-		if name == "ca.key" {
+		mode := os.FileMode(0o644)
+		if strings.HasSuffix(name, ".key") { // Envoys run as the host user (plan 4)
 			mode = 0o600
 		}
 		if err := os.WriteFile(full, b, mode); err != nil {

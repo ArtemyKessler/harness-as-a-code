@@ -21,6 +21,7 @@ func ProtectPaths(stdin io.Reader, stderr io.Writer) int {
 		ToolInput struct {
 			Command  *string `json:"command"`
 			FilePath string  `json:"file_path"`
+			Notebook string  `json:"notebook_path"`
 		} `json:"tool_input"`
 	}
 	if err := json.NewDecoder(stdin).Decode(&in); err != nil {
@@ -43,10 +44,12 @@ func ProtectPaths(stdin io.Reader, stderr io.Writer) int {
 		}
 	case in.ToolInput.FilePath != "":
 		paths = append(paths, in.ToolInput.FilePath)
+	case in.ToolInput.Notebook != "":
+		paths = append(paths, in.ToolInput.Notebook)
 	}
 	for _, p := range paths {
 		if rel, ok := workspaceRel(p); ok && protected(rel) {
-			fmt.Fprintf(stderr, "hac: %s is part of the harness and read-only in the sandbox; ask a human for a harness change\n", rel)
+			fmt.Fprintf(stderr, "hac: %s is part of the harness and read-only in the sandbox; ask for a harness change with the harness MCP tool request_change\n", rel)
 			return 2
 		}
 	}

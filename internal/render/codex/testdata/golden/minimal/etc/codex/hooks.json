@@ -9,6 +9,26 @@
             "command": "/usr/local/lib/hac/protect-paths"
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/audit-hook"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/audit-hook"
+          }
+        ]
       }
     ]
   }

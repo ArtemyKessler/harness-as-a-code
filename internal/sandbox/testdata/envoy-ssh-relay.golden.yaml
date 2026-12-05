@@ -35,7 +35,21 @@ static_resources:
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
                                     service: ssh-relay
+                                    start_time: '%START_TIME%'
                                     upstream: '%UPSTREAM_HOST%'
+                        - name: envoy.access_loggers.file
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY)%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: ssh-relay
+                                    start_time: '%START_TIME%'
+                                    upstream: '%UPSTREAM_HOST%'
+                            path: /var/log/hac/ssh-relay.jsonl
                     cluster: agent-ssh
                     stat_prefix: ssh
           name: ssh

@@ -156,3 +156,14 @@ mcp:
 		t.Fatalf("want policy.mcp-name, got %v", vs)
 	}
 }
+
+func TestPolicyReservedHarnessName(t *testing.T) {
+	vs := check(t, map[string]string{"harness.yaml": `version: 1
+agents: { claude-code: { version: "2.x" } }
+mcp:
+  harness: { image: "ghcr.io/x/y:1", network: [] }
+`})
+	if !has(vs, "policy.mcp-name", "mcp.harness") {
+		t.Fatalf("want policy.mcp-name, got %v", vs)
+	}
+}

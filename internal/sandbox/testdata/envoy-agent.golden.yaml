@@ -84,7 +84,21 @@ static_resources:
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
                                     service: agent
+                                    start_time: '%START_TIME%'
                                     upstream: '%UPSTREAM_HOST%'
+                        - name: envoy.access_loggers.file
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY)%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: agent
+                                    start_time: '%START_TIME%'
+                                    upstream: '%UPSTREAM_HOST%'
+                            path: /var/log/hac/egress-agent.jsonl
                     http_filters:
                         - name: envoy.filters.http.dynamic_forward_proxy
                           typed_config:
@@ -100,6 +114,7 @@ static_resources:
                             - body_format_override:
                                 text_format: |
                                     hac: %REQ(:AUTHORITY)% is not in the egress allowlist of agent
+                                    to request access, call the harness MCP tool request_change
                               filter:
                                 and_filter:
                                     filters:
@@ -231,7 +246,21 @@ static_resources:
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
                                     service: agent
+                                    start_time: '%START_TIME%'
                                     upstream: '%UPSTREAM_HOST%'
+                        - name: envoy.access_loggers.file
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY)%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: agent
+                                    start_time: '%START_TIME%'
+                                    upstream: '%UPSTREAM_HOST%'
+                            path: /var/log/hac/egress-agent.jsonl
                     cluster: tcp-git.internal-2222
                     stat_prefix: tcp-git.internal-2222
           name: tcp-git.internal-2222
@@ -258,7 +287,21 @@ static_resources:
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
                                     service: agent
+                                    start_time: '%START_TIME%'
                                     upstream: '%UPSTREAM_HOST%'
+                        - name: envoy.access_loggers.file
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY)%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: agent
+                                    start_time: '%START_TIME%'
+                                    upstream: '%UPSTREAM_HOST%'
+                            path: /var/log/hac/egress-agent.jsonl
                     http_filters:
                         - name: envoy.filters.http.router
                           typed_config:
@@ -284,6 +327,7 @@ static_resources:
                                     body:
                                         inline_string: |
                                             hac: registry registry.npmjs.org is read-only in the sandbox (only GET and HEAD)
+                                            to request access, call the harness MCP tool request_change
                                     status: 403
                                   match:
                                     prefix: /

@@ -4,6 +4,9 @@ networks:
     agent-egress:
         internal: true
         name: hac-app-12345678_agent-egress
+    link-harness:
+        internal: true
+        name: hac-app-12345678_link-harness
     outside:
         name: hac-app-12345678_outside
 services:
@@ -27,14 +30,18 @@ services:
             GIT_AUTHOR_NAME: Dev
             GIT_COMMITTER_EMAIL: dev@example.com
             GIT_COMMITTER_NAME: Dev
+            HAC_AGENTS: ""
+            HAC_AUDIT_URL: http://mcp-harness:8080/audit
+            HAC_LOCAL_HASH: ""
+            HAC_LOCK_HASH: ""
             HAC_PROJECT: hac-app-12345678
             HAC_SANDBOX: "1"
             HTTP_PROXY: http://egress-agent:3128
             HTTPS_PROXY: http://egress-agent:3128
-            NO_PROXY: localhost,127.0.0.1
+            NO_PROXY: localhost,127.0.0.1,mcp-harness
             http_proxy: http://egress-agent:3128
             https_proxy: http://egress-agent:3128
-            no_proxy: localhost,127.0.0.1
+            no_proxy: localhost,127.0.0.1,mcp-harness
         healthcheck:
             interval: 5s
             retries: 30
@@ -52,6 +59,7 @@ services:
             dev.hac.role: agent
         networks:
             agent-egress: {}
+            link-harness: {}
         security_opt:
             - no-new-privileges:true
         volumes:
@@ -121,11 +129,89 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: "0:0"
         volumes:
             - read_only: true
               source: /repo/.hac/envoy/agent.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /repo/.hac/logs/proxy
+              target: /var/log/hac
+              type: bind
+    mcp-harness:
+        cap_drop:
+            - ALL
+        command:
+            - /hac/hac
+            - harness-server
+            - --listen
+            - :8080
+            - --requests
+            - /requests
+            - --logs
+            - /logs
+            - --workspace
+            - /workspace
+        environment:
+            HAC_LOCAL_HASH: ""
+            HAC_LOCK_HASH: ""
+            HAC_PROJECT: hac-app-12345678
+        healthcheck:
+            interval: 5s
+            retries: 30
+            test:
+                - CMD
+                - /hac/hac
+                - probe
+                - http://127.0.0.1:8080/healthz
+            timeout: 3s
+        image: hac-runtime:dev
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: harness
+        networks:
+            link-harness: {}
+        read_only: true
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        tmpfs:
+            - /tmp
+        user: "0:0"
+        volumes:
+            - read_only: true
+              source: /repo
+              target: /workspace
+              type: bind
+            - read_only: true
+              source: /repo/.hac
+              target: /workspace/.hac
+              type: bind
+            - read_only: true
+              source: /repo/harness.lock
+              target: /workspace/harness.lock
+              type: bind
+            - read_only: true
+              source: /repo/harness.yaml
+              target: /workspace/harness.yaml
+              type: bind
+            - read_only: true
+              source: /repo/.git
+              target: /workspace/.git
+              type: bind
+            - read_only: true
+              source: /repo/.git/hooks
+              target: /workspace/.git/hooks
+              type: bind
+            - read_only: true
+              source: /repo/.git/config
+              target: /workspace/.git/config
+              type: bind
+            - source: /repo/.hac/requests
+              target: /requests
+              type: bind
+            - source: /repo/.hac/logs
+              target: /logs
               type: bind
     ssh-relay:
         cap_drop:
@@ -150,11 +236,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: "0:0"
         volumes:
             - read_only: true
               source: /repo/.hac/envoy/ssh-relay.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /repo/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
 volumes:
     ssh:

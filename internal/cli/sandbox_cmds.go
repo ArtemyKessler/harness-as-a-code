@@ -111,7 +111,7 @@ func expectedServices(pr *prepared) []string {
 			out = append(out, "tcp-"+c.Service)
 		}
 	}
-	return append(out, sandbox.SSHRelayService)
+	return append(out, sandbox.SSHRelayService, sandbox.HarnessService)
 }
 
 // servicesState maps service → "running" or its state/health problem.

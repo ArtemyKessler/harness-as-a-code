@@ -13,6 +13,9 @@ networks:
     link-github:
         internal: true
         name: hac-app-12345678_link-github
+    link-harness:
+        internal: true
+        name: hac-app-12345678_link-harness
     mcp-db-egress:
         internal: true
         name: hac-app-12345678_mcp-db-egress
@@ -49,19 +52,23 @@ services:
             GIT_CONFIG_COUNT: "1"
             GIT_CONFIG_KEY_0: gc.worktreePruneExpire
             GIT_CONFIG_VALUE_0: never
+            HAC_AGENTS: ""
+            HAC_AUDIT_URL: http://mcp-harness:8080/audit
+            HAC_LOCAL_HASH: ""
+            HAC_LOCK_HASH: ""
             HAC_PROJECT: hac-app-12345678
             HAC_SANDBOX: "1"
             HAC_VOLUMES: /workspace/node_modules:/home/agent/.cache
             HTTP_PROXY: http://egress-agent:3128
             HTTPS_PROXY: http://egress-agent:3128
-            NO_PROXY: localhost,127.0.0.1,mcp-db,mcp-github
+            NO_PROXY: localhost,127.0.0.1,mcp-harness,mcp-db,mcp-github
             NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/hac-sandbox.crt
             PIP_CERT: /etc/ssl/certs/ca-certificates.crt
             REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
             SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
             http_proxy: http://egress-agent:3128
             https_proxy: http://egress-agent:3128
-            no_proxy: localhost,127.0.0.1,mcp-db,mcp-github
+            no_proxy: localhost,127.0.0.1,mcp-harness,mcp-db,mcp-github
         healthcheck:
             interval: 5s
             retries: 30
@@ -82,6 +89,7 @@ services:
             agent-tcp: {}
             link-db: {}
             link-github: {}
+            link-harness: {}
         security_opt:
             - no-new-privileges:true
         volumes:
@@ -197,11 +205,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt/.hac/envoy/agent.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
             - read_only: true
               source: /state/pki/leaves
@@ -228,11 +239,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt/.hac/envoy/mcp-db.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
     egress-mcp-github:
         cap_drop:
@@ -255,11 +269,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt/.hac/envoy/mcp-github.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
     mcp-db:
         build:
@@ -388,6 +405,109 @@ services:
               source: /state/secrets/github
               target: /run/hac/secrets
               type: bind
+    mcp-harness:
+        cap_drop:
+            - ALL
+        command:
+            - /hac/hac
+            - harness-server
+            - --listen
+            - :8080
+            - --requests
+            - /requests
+            - --logs
+            - /logs
+            - --workspace
+            - /workspace
+        environment:
+            HAC_LOCAL_HASH: ""
+            HAC_LOCK_HASH: ""
+            HAC_PROJECT: hac-app-12345678
+        healthcheck:
+            interval: 5s
+            retries: 30
+            test:
+                - CMD
+                - /hac/hac
+                - probe
+                - http://127.0.0.1:8080/healthz
+            timeout: 3s
+        image: hac-runtime:dev
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: harness
+        networks:
+            link-harness: {}
+        read_only: true
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        tmpfs:
+            - /tmp
+        user: 1000:1001
+        volumes:
+            - read_only: true
+              source: /wt
+              target: /workspace
+              type: bind
+            - read_only: true
+              source: /wt/.claude
+              target: /workspace/.claude
+              type: bind
+            - read_only: true
+              source: /wt/.hac
+              target: /workspace/.hac
+              type: bind
+            - read_only: true
+              source: /wt/harness
+              target: /workspace/harness
+              type: bind
+            - read_only: true
+              source: /wt/harness.lock
+              target: /workspace/harness.lock
+              type: bind
+            - read_only: true
+              source: /wt/harness.yaml
+              target: /workspace/harness.yaml
+              type: bind
+            - read_only: true
+              source: /wt/sub/AGENTS.md
+              target: /workspace/sub/AGENTS.md
+              type: bind
+            - read_only: true
+              source: /wt/.git
+              target: /workspace/.git
+              type: bind
+            - read_only: true
+              source: /repo/.git
+              target: /repo/.git
+              type: bind
+            - read_only: true
+              source: /repo/.git/hooks
+              target: /repo/.git/hooks
+              type: bind
+            - read_only: true
+              source: /repo/.git/config
+              target: /repo/.git/config
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/commondir
+              target: /repo/.git/worktrees/wt/commondir
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/gitdir
+              target: /repo/.git/worktrees/wt/gitdir
+              type: bind
+            - read_only: true
+              source: /repo/.git/worktrees/wt/config.worktree
+              target: /repo/.git/worktrees/wt/config.worktree
+              type: bind
+            - source: /wt/.hac/requests
+              target: /requests
+              type: bind
+            - source: /wt/.hac/logs
+              target: /logs
+              type: bind
     ssh-relay:
         cap_drop:
             - ALL
@@ -411,11 +531,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt/.hac/envoy/ssh-relay.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
     tcp-agent:
         cap_drop:
@@ -440,11 +563,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt/.hac/envoy/tcp-agent.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
     tcp-mcp-db:
         cap_drop:
@@ -469,11 +595,14 @@ services:
             - no-new-privileges:true
         tmpfs:
             - /tmp
-        user: 101:101
+        user: 1000:1001
         volumes:
             - read_only: true
               source: /wt/.hac/envoy/tcp-mcp-db.yaml
               target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
               type: bind
 volumes:
     cache:

@@ -70,10 +70,15 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		AllowManagedPermissionRulesOnly: true,
 		AllowManagedHooksOnly:           true,
 	}
+	audit := []hookCmd{{Type: "command", Command: render.AuditCmd}}
+	s.Hooks = map[string][]hookGroup{
+		"PreToolUse": {
+			{Matcher: "Edit|Write|MultiEdit|NotebookEdit", Hooks: []hookCmd{{Type: "command", Command: render.ProtectCmd}}},
+			{Matcher: "*", Hooks: audit},
+		},
+		"SessionEnd": {{Matcher: "*", Hooks: audit}},
+	}
 	for _, h := range e.Hooks.PreTool {
-		if s.Hooks == nil {
-			s.Hooks = map[string][]hookGroup{}
-		}
 		s.Hooks["PreToolUse"] = append(s.Hooks["PreToolUse"], hookGroup{
 			Matcher: h.Match,
 			Hooks:   []hookCmd{{Type: "command", Command: render.WorkspacePath(h.Run)}},
@@ -81,7 +86,7 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 	}
 	out[ManagedDir+"/managed-settings.json"] = render.JSON(s)
 
-	servers := map[string]mcpServer{}
+	servers := map[string]mcpServer{render.HarnessMCP: {Type: "http", URL: render.MCPURL(render.HarnessMCP)}}
 	for name := range e.MCP {
 		servers[name] = mcpServer{Type: "http", URL: render.MCPURL(name)}
 	}
