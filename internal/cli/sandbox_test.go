@@ -17,6 +17,7 @@ import (
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/requests"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
 )
 
@@ -683,5 +684,22 @@ func TestPKILeafKeys0600(t *testing.T) {
 		if fi, _ := os.Stat(k); fi.Mode().Perm() != 0o600 {
 			t.Errorf("%s mode %v", k, fi.Mode().Perm())
 		}
+	}
+}
+
+func TestUpPrintsPendingRequests(t *testing.T) {
+	s := newSbx(t, nil)
+	q := &requests.Request{ID: "20261206-aaaa0000", Title: "t", Layer: requests.Team, FiledAt: time.Now()}
+	os.MkdirAll(filepath.Join(s.dir, ".hac", "requests"), 0o755)
+	if err := (requests.Store{Dir: filepath.Join(s.dir, ".hac", "requests")}).Create(q); err != nil {
+		t.Fatal(err)
+	}
+	code, out, e := s.run("up")
+	if code != 0 || !strings.Contains(out+e, "1 pending harness change requests: hac requests") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	s.dock.ps = psHealthy
+	if _, out, e := s.run("run", "claude-code"); !strings.Contains(out+e, "1 pending harness change requests") {
+		t.Fatalf("run: %s %s", out, e)
 	}
 }

@@ -249,6 +249,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	root.AddCommand(upCmd)
 	addSandboxCommands(root, &dir, d, stdout, stderr)
 	addRequests(root, &dir, d, stdout, stderr)
+	addLogs(root, &dir, d, stdout, stderr)
 
 	addInContainer(root, stdout, stderr)
 	addInContainerUnix(root, stdout, stderr)

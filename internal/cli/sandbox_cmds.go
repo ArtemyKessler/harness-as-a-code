@@ -207,6 +207,7 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 				fmt.Fprintln(stdout, "the sandbox drifted from the harness: review the changes, then run hac up --accept-changes")
 				return exitError{ExitViolations}
 			}
+			remindPending(*dir, stderr)
 			return execIn(c.Context(), p, append([]string{"--user", "agent", "agent", bin}, args[1:]...)...)
 		},
 	})
