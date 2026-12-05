@@ -56,3 +56,24 @@ func TestInitGitignoreDevcontainer(t *testing.T) {
 		t.Fatalf(".gitignore = %q", gi)
 	}
 }
+
+func TestHarnessMCPCommand(t *testing.T) {
+	req, ws := t.TempDir(), t.TempDir()
+	os.WriteFile(ws+"/harness.yaml", []byte("version: 1\n"), 0o644)
+	r, w, _ := os.Pipe()
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old }()
+	w.WriteString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+	w.Close()
+	code, out, errOut := run("harness-mcp", "--requests", req, "--logs", t.TempDir(), "--workspace", ws)
+	if code != 0 || !strings.Contains(out, "request_change") {
+		t.Fatalf("code %d: %s %s", code, out, errOut)
+	}
+}
+
+func TestHarnessServerNeedsDirs(t *testing.T) {
+	if code, _, errOut := run("harness-server", "--requests", "", "--logs", "/x"); code != ExitUsage {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+}
