@@ -3,7 +3,9 @@ package sandbox
 import (
 	"cmp"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -34,6 +36,7 @@ var (
 // and the minimal set of existing paths to mount read-only. .git is handled by GitLayout.
 func Scan(fsys fs.FS, skip []string) (ScanResult, error) {
 	res := ScanResult{Baseline: Baseline{}}
+	var links []string
 	mounted := func(p string) bool {
 		for _, m := range res.Mounts {
 			if p == m || strings.HasPrefix(p, m+"/") {
@@ -60,8 +63,8 @@ func Scan(fsys fs.FS, skip []string) (ScanResult, error) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if protectedPath(p) && !matchAny(generated, p) {
-				res.Baseline[p] = "symlink"
+			if (protectedPath(p) || harnessName(p)) && !matchAny(generated, p) {
+				links = append(links, p)
 			}
 			return nil
 		}
@@ -80,8 +83,102 @@ func Scan(fsys fs.FS, skip []string) (ScanResult, error) {
 		}
 		return nil
 	})
+	if err != nil {
+		return res, err
+	}
+	for _, p := range links {
+		if err := scanLink(fsys, p, &res, mounted); err != nil {
+			return res, err
+		}
+	}
 	slices.Sort(res.Mounts)
-	return res, err
+	return res, nil
+}
+
+func harnessName(p string) bool {
+	base := path.Base(p)
+	return slices.Contains(harnessDirs, base) || slices.Contains(harnessFiles, base) ||
+		(path.Dir(p) == "." && slices.Contains(topLevel, p))
+}
+
+// scanLink records a protected symlink by its target (review I1). A target inside the repository
+// is harness too: the link and the target are mounted read-only and the target's files hashed, so
+// retargeting the link or editing the target is drift. A target outside the repository is only
+// recorded: mounting it would expose a host file in the sandbox.
+func scanLink(fsys fs.FS, p string, res *ScanResult, mounted func(string) bool) error {
+	target, err := readLink(fsys, p)
+	if err != nil {
+		return err
+	}
+	res.Baseline[p] = "symlink:" + target
+	if path.IsAbs(target) {
+		return nil
+	}
+	rel := path.Join(path.Dir(p), target)
+	if !fs.ValidPath(rel) || rel == "." || rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		return nil
+	}
+	st, err := fs.Stat(fsys, rel)
+	if err != nil {
+		return nil // dangling: recorded by target name only
+	}
+	for _, m := range []string{p, rel} {
+		if !mounted(m) {
+			res.Mounts = append(res.Mounts, m)
+		}
+	}
+	hash := func(f string) error {
+		if _, ok := res.Baseline[f]; ok {
+			return nil
+		}
+		h, err := lock.HashFile(fsys, f)
+		if err == nil {
+			res.Baseline[f] = h
+		}
+		return err
+	}
+	if !st.IsDir() {
+		if st.Mode().IsRegular() {
+			return hash(rel)
+		}
+		return nil
+	}
+	return fs.WalkDir(fsys, rel, func(f string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		return hash(f)
+	})
+}
+
+// ReadLinkFS is an fs.FS that can read symlink targets (Go 1.24 has no fs.ReadLinkFS).
+type ReadLinkFS interface {
+	fs.FS
+	ReadLink(name string) (string, error)
+}
+
+// DirFS is os.DirFS(root) that also reads symlink targets.
+func DirFS(root string) ReadLinkFS { return dirFS{FS: os.DirFS(root), root: root} }
+
+type dirFS struct {
+	fs.FS
+	root string
+}
+
+func (d dirFS) ReadLink(name string) (string, error) {
+	if !fs.ValidPath(name) {
+		return "", &fs.PathError{Op: "readlink", Path: name, Err: fs.ErrInvalid}
+	}
+	return os.Readlink(filepath.Join(d.root, filepath.FromSlash(name)))
+}
+
+// readLink falls back to the file content, which is the target in fstest.MapFS.
+func readLink(fsys fs.FS, p string) (string, error) {
+	if rl, ok := fsys.(ReadLinkFS); ok {
+		return rl.ReadLink(p)
+	}
+	b, err := fs.ReadFile(fsys, p)
+	return string(b), err
 }
 
 func protectedPath(p string) bool { return matchAny(render.ProtectedPaths, p) }

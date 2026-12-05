@@ -174,7 +174,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 			skip = append(skip, path.Clean(v))
 		}
 	}
-	scan, err := sandbox.Scan(fsys, skip)
+	scan, err := sandbox.Scan(sandbox.DirFS(p.root), skip)
 	if err != nil {
 		return nil, err
 	}
