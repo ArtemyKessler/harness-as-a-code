@@ -37,6 +37,32 @@ static_resources:
                                 port_value: 8443
           name: registry-mitm
           type: STRICT_DNS
+        - connect_timeout: 5s
+          dns_lookup_family: V4_ONLY
+          load_assignment:
+            cluster_name: upstream-registry.npmjs.org
+            endpoints:
+                - lb_endpoints:
+                    - endpoint:
+                        address:
+                            socket_address:
+                                address: registry.npmjs.org
+                                port_value: 443
+          name: upstream-registry.npmjs.org
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+                '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+                common_tls_context:
+                    validation_context:
+                        match_typed_subject_alt_names:
+                            - matcher:
+                                exact: registry.npmjs.org
+                              san_type: DNS
+                        trusted_ca:
+                            filename: /etc/ssl/certs/ca-certificates.crt
+                sni: registry.npmjs.org
+          type: LOGICAL_DNS
     listeners:
         - address:
             socket_address:
@@ -69,6 +95,25 @@ static_resources:
                         - name: envoy.filters.http.router
                           typed_config:
                             '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                    local_reply_config:
+                        mappers:
+                            - body_format_override:
+                                text_format: |
+                                    hac: %REQ(:AUTHORITY)% is not in the egress allowlist of agent
+                              filter:
+                                and_filter:
+                                    filters:
+                                        - status_code_filter:
+                                            comparison:
+                                                op: EQ
+                                                value:
+                                                    default_value: 403
+                                                    runtime_key: hac_deny
+                                        - header_filter:
+                                            header:
+                                                name: :method
+                                                string_match:
+                                                    exact: CONNECT
                     route_config:
                         name: egress
                         virtual_hosts:
@@ -83,6 +128,13 @@ static_resources:
                                     upgrade_configs:
                                         - connect_config: {}
                                           upgrade_type: CONNECT
+                                - direct_response:
+                                    body:
+                                        inline_string: |
+                                            hac: plain HTTP through the egress proxy is not allowed
+                                    status: 403
+                                  match:
+                                    prefix: /
                             - domains:
                                 - api.anthropic.com:443
                               name: allow-1
@@ -94,6 +146,13 @@ static_resources:
                                     upgrade_configs:
                                         - connect_config: {}
                                           upgrade_type: CONNECT
+                                - direct_response:
+                                    body:
+                                        inline_string: |
+                                            hac: plain HTTP through the egress proxy is not allowed
+                                    status: 403
+                                  match:
+                                    prefix: /
                             - domains:
                                 - git.internal:2222
                               name: allow-2
@@ -105,6 +164,13 @@ static_resources:
                                     upgrade_configs:
                                         - connect_config: {}
                                           upgrade_type: CONNECT
+                                - direct_response:
+                                    body:
+                                        inline_string: |
+                                            hac: plain HTTP through the egress proxy is not allowed
+                                    status: 403
+                                  match:
+                                    prefix: /
                             - domains:
                                 - registry.npmjs.org:443
                               name: registry-0
@@ -116,6 +182,13 @@ static_resources:
                                     upgrade_configs:
                                         - connect_config: {}
                                           upgrade_type: CONNECT
+                                - direct_response:
+                                    body:
+                                        inline_string: |
+                                            hac: plain HTTP through the egress proxy is not allowed
+                                    status: 403
+                                  match:
+                                    prefix: /
                             - domains:
                                 - '*'
                               name: deny
@@ -123,14 +196,14 @@ static_resources:
                                 - direct_response:
                                     body:
                                         inline_string: |
-                                            hac: this destination is not in the egress allowlist of agent
+                                            hac: not in the egress allowlist
                                     status: 403
                                   match:
                                     connect_matcher: {}
                                 - direct_response:
                                     body:
                                         inline_string: |
-                                            hac: plain HTTP is not in the egress allowlist of agent
+                                            hac: plain HTTP through the egress proxy is not allowed
                                     status: 403
                                   match:
                                     prefix: /
@@ -166,4 +239,67 @@ static_resources:
             socket_address:
                 address: 127.0.0.1
                 port_value: 8443
+          filter_chains:
+            - filter_chain_match:
+                server_names:
+                    - registry.npmjs.org
+              filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    access_log:
+                        - name: envoy.access_loggers.stdout
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY)%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: agent
+                                    upstream: '%UPSTREAM_HOST%'
+                    http_filters:
+                        - name: envoy.filters.http.router
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                    route_config:
+                        name: registry
+                        virtual_hosts:
+                            - domains:
+                                - '*'
+                              name: registry.npmjs.org
+                              routes:
+                                - match:
+                                    headers:
+                                        - name: :method
+                                          string_match:
+                                            safe_regex:
+                                                regex: GET|HEAD
+                                    prefix: /
+                                  route:
+                                    cluster: upstream-registry.npmjs.org
+                                    timeout: 300s
+                                - direct_response:
+                                    body:
+                                        inline_string: |
+                                            hac: registry registry.npmjs.org is read-only in the sandbox (only GET and HEAD)
+                                    status: 403
+                                  match:
+                                    prefix: /
+                    stat_prefix: registry
+              transport_socket:
+                name: envoy.transport_sockets.tls
+                typed_config:
+                    '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                    common_tls_context:
+                        tls_certificates:
+                            - certificate_chain:
+                                filename: /etc/envoy/pki/registry.npmjs.org.crt
+                              private_key:
+                                filename: /etc/envoy/pki/registry.npmjs.org.key
+          listener_filters:
+            - name: envoy.filters.listener.tls_inspector
+              typed_config:
+                '@type': type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector
           name: registry-mitm

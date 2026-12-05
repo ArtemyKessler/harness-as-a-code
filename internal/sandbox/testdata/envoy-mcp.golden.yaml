@@ -56,6 +56,25 @@ static_resources:
                         - name: envoy.filters.http.router
                           typed_config:
                             '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                    local_reply_config:
+                        mappers:
+                            - body_format_override:
+                                text_format: |
+                                    hac: %REQ(:AUTHORITY)% is not in the egress allowlist of mcp-db
+                              filter:
+                                and_filter:
+                                    filters:
+                                        - status_code_filter:
+                                            comparison:
+                                                op: EQ
+                                                value:
+                                                    default_value: 403
+                                                    runtime_key: hac_deny
+                                        - header_filter:
+                                            header:
+                                                name: :method
+                                                string_match:
+                                                    exact: CONNECT
                     route_config:
                         name: egress
                         virtual_hosts:
@@ -70,6 +89,13 @@ static_resources:
                                     upgrade_configs:
                                         - connect_config: {}
                                           upgrade_type: CONNECT
+                                - direct_response:
+                                    body:
+                                        inline_string: |
+                                            hac: plain HTTP through the egress proxy is not allowed
+                                    status: 403
+                                  match:
+                                    prefix: /
                             - domains:
                                 - '*'
                               name: deny
@@ -77,14 +103,14 @@ static_resources:
                                 - direct_response:
                                     body:
                                         inline_string: |
-                                            hac: this destination is not in the egress allowlist of mcp-db
+                                            hac: not in the egress allowlist
                                     status: 403
                                   match:
                                     connect_matcher: {}
                                 - direct_response:
                                     body:
                                         inline_string: |
-                                            hac: plain HTTP is not in the egress allowlist of mcp-db
+                                            hac: plain HTTP through the egress proxy is not allowed
                                     status: 403
                                   match:
                                     prefix: /
