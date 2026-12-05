@@ -287,6 +287,27 @@ func sha(b []byte) string {
 	return "sha256:" + hex.EncodeToString(s[:])
 }
 
+// minDockerMajor: before Docker 26 the embedded DNS server forwards queries from internal
+// networks to the host's resolvers, so a sandboxed process could exfiltrate over DNS (review I2).
+const minDockerMajor = 26
+
+func checkDockerVersion(ctx context.Context, dk docker.Runner) error {
+	out, err := dk.Output(ctx, "version", "--format", "{{.Server.Version}}")
+	if err != nil {
+		return err
+	}
+	v := strings.TrimSpace(string(out))
+	major, _, _ := strings.Cut(v, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return fmt.Errorf("unexpected Docker server version %q", v)
+	}
+	if n < minDockerMajor {
+		return fmt.Errorf("Docker %s is too old: the sandbox needs Docker %d or newer (older versions resolve DNS from internal networks through the host)", v, minDockerMajor)
+	}
+	return nil
+}
+
 // baselineFile keeps the accepted harness baseline across hac down (review C3): a sandbox that
 // is down must not let the next up adopt changes nobody reviewed. Only up --accept-changes moves it.
 const baselineFile = "baseline.json"
@@ -343,6 +364,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		return step("prepare", err)
 	}
 	p, e := pr.paths, pr.r.Effective
+	if err := checkDockerVersion(ctx, dk); err != nil {
+		return step("docker", err)
+	}
 
 	prev, err := loadBaseline(p.state)
 	if err != nil {

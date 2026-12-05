@@ -26,6 +26,7 @@ type fakeDocker struct {
 	failOn string // Run fails when the joined args contain it
 	ps     string // answer to compose ps
 	code   int    // exit code of exec'd commands
+	server string // docker server version ("" → 29.0.0)
 }
 
 func (f *fakeDocker) Run(_ context.Context, _ docker.IO, args ...string) error {
@@ -44,6 +45,11 @@ func (f *fakeDocker) Output(_ context.Context, args ...string) ([]byte, error) {
 	c := strings.Join(args, " ")
 	f.calls = append(f.calls, c)
 	switch {
+	case strings.HasPrefix(c, "version"):
+		if f.server == "" {
+			return []byte("29.0.0\n"), nil
+		}
+		return []byte(f.server + "\n"), nil
 	case strings.HasPrefix(c, "image inspect"):
 		return []byte(`{"Entrypoint":["/srv"],"Cmd":["stdio"]}`), nil
 	case strings.Contains(c, " port ssh-relay 2222"):
@@ -540,5 +546,16 @@ func TestUpFailureStopsRunningSandbox(t *testing.T) {
 	}
 	if code, _, _ := s.run("drift"); code != 2 {
 		t.Fatalf("drift %d, want 2 (not up)", code)
+	}
+}
+
+// Review I2: before Docker 26 the embedded DNS forwards lookups from internal networks to the
+// host resolvers, a DNS exfiltration path out of the sandbox.
+func TestUpRefusesOldDocker(t *testing.T) {
+	s := newSbx(t, nil)
+	s.dock.server = "25.0.5"
+	code, _, e := s.run("up")
+	if code != 2 || !strings.Contains(e, "Docker 26") || s.dock.called("compose") {
+		t.Fatalf("code %d: %s\n%v", code, e, s.dock.calls)
 	}
 }
