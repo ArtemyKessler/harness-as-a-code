@@ -14,4 +14,5 @@ var ProtectedPaths = []string{
 	"**/.mcp.json",
 	"**/CLAUDE.md",
 	"**/AGENTS.md",
+	"**/.agents/**",
 }
