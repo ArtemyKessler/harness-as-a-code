@@ -1,0 +1,174 @@
+// Package plan summarizes what a harness gives the agent and diffs two such summaries.
+package plan
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"slices"
+	"strings"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
+)
+
+// Snapshot is the reviewable state of an agent environment.
+type Snapshot struct {
+	Agents     map[string]string   `json:"agents"`
+	Models     map[string]string   `json:"models"`
+	Autonomy   string              `json:"autonomy"`
+	Allow      []string            `json:"allow"`
+	Deny       []string            `json:"deny"`
+	Egress     map[string][]string `json:"egress"` // "agent" | "mcp:<name>" → hosts
+	Registries []string            `json:"registries"`
+	MCP        map[string]string   `json:"mcp"`     // name → image or command
+	Context    []ContextItem       `json:"context"` // instructions and skills
+	Local      []string            `json:"local"`   // change keys that come from the personal layer
+	Files      map[string]string   `json:"files"`   // "<agent>:<path>" → sha256 hex
+	Warnings   []render.Warning    `json:"warnings"`
+}
+
+type ContextItem struct {
+	Source string `json:"source"`
+	Layer  string `json:"layer"`
+	Tokens int    `json:"tokens"`
+}
+
+func tokens(bytes int) int { return (bytes + 3) / 4 }
+
+// Build summarizes r and its rendered files. files is keyed by agent name.
+func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.Warning, fsys fs.FS) Snapshot {
+	e := r.Effective
+	s := Snapshot{
+		Agents:     map[string]string{},
+		Models:     map[string]string{},
+		Autonomy:   e.Autonomy,
+		Allow:      sorted(e.Permissions.Allow),
+		Deny:       sorted(e.Permissions.Deny),
+		Egress:     map[string][]string{},
+		Registries: sorted(e.Network.Registries),
+		MCP:        map[string]string{},
+		Files:      map[string]string{},
+		Warnings:   warns,
+	}
+	local := func(originKey, changeKey string) {
+		if r.Origin[originKey] == spec.LayerLocal {
+			s.Local = append(s.Local, changeKey)
+		}
+	}
+	for a, ag := range e.Agents {
+		s.Agents[a] = ag.Version
+	}
+	for a, m := range e.Model {
+		s.Models[a] = m
+		local("model."+a, "model:"+a)
+	}
+	if r.Origin["autonomy"] == spec.LayerLocal {
+		s.Local = append(s.Local, "autonomy")
+	}
+	for _, a := range e.Permissions.Allow {
+		local("allow:"+a, "allow:"+a)
+	}
+	for _, d := range e.Permissions.Deny {
+		local("deny:"+d, "deny:"+d)
+	}
+	if len(e.Network.Egress) > 0 {
+		s.Egress["agent"] = sorted(e.Network.Egress)
+	}
+	for name, m := range e.MCP {
+		v := m.Image
+		if v == "" {
+			v = m.Command
+		}
+		s.MCP[name] = v
+		local("mcp."+name, "mcp:"+name)
+		who := "mcp:" + name
+		if m.Network != nil && len(*m.Network) > 0 {
+			s.Egress[who] = sorted(*m.Network)
+			for _, h := range *m.Network {
+				local("mcp."+name, "egress:"+who+":"+h)
+			}
+		}
+	}
+	for _, p := range r.Expanded.Instructions {
+		layer := string(r.Origin["instruction:"+p])
+		s.Context = append(s.Context, ContextItem{Source: p, Layer: layer, Tokens: tokens(size(fsys, p))})
+		local("instruction:"+p, "context:"+p)
+	}
+	for _, p := range r.Expanded.Skills {
+		layer := string(r.Origin["skill:"+p])
+		n := 0
+		if !spec.IsRemote(p) {
+			n = tokens(size(fsys, p))
+		}
+		s.Context = append(s.Context, ContextItem{Source: p, Layer: layer, Tokens: n})
+		local("skill:"+p, "context:"+p)
+	}
+	for agent, fset := range files {
+		for p, b := range fset {
+			sum := sha256.Sum256(b)
+			s.Files[agent+":"+p] = hex.EncodeToString(sum[:])
+		}
+	}
+	slices.Sort(s.Local)
+	s.Local = slices.Compact(s.Local)
+	return s
+}
+
+// size returns the byte size of a file, or the total size of files under a directory.
+func size(fsys fs.FS, p string) int {
+	total := 0
+	_ = fs.WalkDir(fsys, p, func(q string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				total += int(info.Size())
+			}
+		}
+		return nil
+	})
+	return total
+}
+
+func sorted(in []string) []string {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// flatten turns a snapshot into comparable key → value pairs.
+func flatten(s Snapshot) map[string]string {
+	m := map[string]string{}
+	for k, v := range s.Agents {
+		m["agent:"+k] = v
+	}
+	for k, v := range s.Models {
+		m["model:"+k] = v
+	}
+	if s.Autonomy != "" {
+		m["autonomy"] = s.Autonomy
+	}
+	for _, a := range s.Allow {
+		m["allow:"+a] = ""
+	}
+	for _, d := range s.Deny {
+		m["deny:"+d] = ""
+	}
+	for who, hosts := range s.Egress {
+		for _, h := range hosts {
+			m["egress:"+who+":"+h] = ""
+		}
+	}
+	for _, h := range s.Registries {
+		m["registry:"+h] = ""
+	}
+	for k, v := range s.MCP {
+		m["mcp:"+k] = v
+	}
+	for _, c := range s.Context {
+		m["context:"+c.Source] = strings.TrimSpace(c.Layer + " " + itoa(c.Tokens) + " tokens")
+	}
+	for k, v := range s.Files {
+		m["file:"+k] = v
+	}
+	return m
+}

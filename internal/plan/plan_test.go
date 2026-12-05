@@ -1,0 +1,95 @@
+package plan
+
+import (
+	"bytes"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render/rendertest"
+)
+
+func snap(t *testing.T, c string) Snapshot {
+	t.Helper()
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "render", "testdata", "in", c))
+	files := map[string]render.FileSet{"claude-code": {"/x": []byte("x")}}
+	return Build(r, files, []render.Warning{{Agent: "codex", Feature: "permissions", Msg: "m"}}, fsys)
+}
+
+func find(cs []Change, kind, key string) *Change {
+	for i := range cs {
+		if cs[i].Kind == kind && cs[i].Key == key {
+			return &cs[i]
+		}
+	}
+	return nil
+}
+
+func TestDiffEmptyToFull(t *testing.T) {
+	cs := Diff(Snapshot{}, snap(t, "full"))
+	for _, k := range []string{"allow:Bash(npm test)", "egress:mcp:github:api.github.com", "registry:registry.npmjs.org", "mcp:postgres", "context:AGENTS.md", "file:claude-code:/x"} {
+		if find(cs, "added", k) == nil {
+			t.Errorf("no added %s in %v", k, cs)
+		}
+	}
+}
+
+func TestDiffNoChange(t *testing.T) {
+	s := snap(t, "full")
+	if cs := Diff(s, s); len(cs) != 0 {
+		t.Fatalf("changes = %v", cs)
+	}
+}
+
+func TestDiffLocalFlag(t *testing.T) {
+	cs := Diff(Snapshot{}, snap(t, "local-layer"))
+	c := find(cs, "added", "mcp:scratch")
+	if c == nil || !c.Local {
+		t.Fatalf("scratch change = %+v", c)
+	}
+	if g := find(cs, "added", "mcp:github"); g == nil || g.Local {
+		t.Fatalf("github change = %+v", g)
+	}
+	var buf bytes.Buffer
+	FormatText(&buf, cs, snap(t, "local-layer"))
+	if !strings.Contains(buf.String(), "local: + mcp:scratch") {
+		t.Fatalf("text:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "warning: codex: permissions: m") {
+		t.Fatalf("no warning line:\n%s", buf.String())
+	}
+}
+
+func TestContextTokens(t *testing.T) {
+	if got := tokens(10); got != 3 {
+		t.Fatalf("tokens(10) = %d", got)
+	}
+	s := snap(t, "full")
+	for _, c := range s.Context {
+		if c.Source == "harness/rules/safety.md" && c.Tokens != 5 { // 18 bytes
+			t.Fatalf("safety tokens = %d", c.Tokens)
+		}
+	}
+}
+
+func TestFormatJSONStable(t *testing.T) {
+	s := snap(t, "full")
+	cs := Diff(Snapshot{}, s)
+	var a, b bytes.Buffer
+	if err := FormatJSON(&a, cs, s); err != nil {
+		t.Fatal(err)
+	}
+	_ = FormatJSON(&b, cs, s)
+	if !bytes.Equal(a.Bytes(), b.Bytes()) {
+		t.Fatal("unstable json")
+	}
+}
+
+func TestNoChangesText(t *testing.T) {
+	var buf bytes.Buffer
+	FormatText(&buf, nil, Snapshot{})
+	if strings.TrimSpace(buf.String()) != "No changes." {
+		t.Fatalf("got %q", buf.String())
+	}
+}
