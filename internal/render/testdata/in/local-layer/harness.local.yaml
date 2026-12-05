@@ -1,0 +1,6 @@
+version: 1
+mcp:
+  scratch: { command: ./harness/tools/scratch, network: [] }
+permissions: { allow: ["mcp__scratch__run"] }
+autonomy: prompt
+model: { claude-code: claude-sonnet-5-5 }

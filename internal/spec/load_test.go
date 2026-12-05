@@ -115,12 +115,12 @@ func TestLoadMCPNeedsImageXorCommand(t *testing.T) {
 
 func TestLoadPathEscapes(t *testing.T) {
 	cases := map[string]string{
-		"instr-dotdot":  "instructions: [../x.md]\n",
-		"instr-abs":     "instructions: [/etc/passwd]\n",
-		"instr-nested":  "instructions: [harness/../../x]\n",
-		"skills":        "skills: [../s]\n",
-		"mcp-command":   "mcp:\n  x: { command: ../bin, network: [] }\n",
-		"hook-run":      "hooks:\n  pre_tool: [{ match: Bash, run: /bin/evil }]\n",
+		"instr-dotdot": "instructions: [../x.md]\n",
+		"instr-abs":    "instructions: [/etc/passwd]\n",
+		"instr-nested": "instructions: [harness/../../x]\n",
+		"skills":       "skills: [../s]\n",
+		"mcp-command":  "mcp:\n  x: { command: ../bin, network: [] }\n",
+		"hook-run":     "hooks:\n  pre_tool: [{ match: Bash, run: /bin/evil }]\n",
 	}
 	for name, body := range cases {
 		_, err := Load(repoFS(baseFiles("version: 1\n"+body)), "harness.yaml")
