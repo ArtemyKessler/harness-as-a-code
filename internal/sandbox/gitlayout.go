@@ -14,6 +14,8 @@ type GitLayout struct {
 	GitDir    string // absolute host path
 	CommonDir string // == GitDir for a plain repository
 	Worktree  bool
+	// WorktreeConfig: <GitDir>/config.worktree exists (read by git when extensions.worktreeConfig is on)
+	WorktreeConfig bool
 }
 
 // ReadGitLayout reads <absRoot>/.git (a directory, or a "gitdir: <path>" file for a worktree).
@@ -45,6 +47,9 @@ func ReadGitLayout(rootFS fs.FS, absRoot string) (GitLayout, error) {
 			c = path.Join(g.GitDir, c)
 		}
 		g.CommonDir = path.Clean(c)
+	}
+	if _, err := fs.Stat(rootFS, rel(path.Join(g.GitDir, "config.worktree"))); err == nil {
+		g.WorktreeConfig = true
 	}
 	return g, nil
 }

@@ -81,8 +81,8 @@ func Envoy(c Component) []byte {
 		"body_format_override": m{"text_format": "hac: %REQ(:AUTHORITY)% is not in the egress allowlist of " + c.Service + "\n"}}
 	hcm := m{"@type": typeHCM, "stat_prefix": "connect", "access_log": accessLog(c.Service),
 		"local_reply_config": m{"mappers": []any{notAllowed}},
-		"route_config": m{"name": "egress", "virtual_hosts": vhosts},
-		"upgrade_configs": []any{m{"upgrade_type": "CONNECT"}},
+		"route_config":       m{"name": "egress", "virtual_hosts": vhosts},
+		"upgrade_configs":    []any{m{"upgrade_type": "CONNECT"}},
 		"http_filters": []any{
 			m{"name": "envoy.filters.http.dynamic_forward_proxy", "typed_config": m{"@type": typeDFPHTTP, "dns_cache_config": dnsCache()}},
 			m{"name": "envoy.filters.http.router", "typed_config": m{"@type": typeRouter}},
@@ -137,7 +137,7 @@ func registryMITM(c Component) (m, []any) {
 		}
 		hcm := m{"@type": typeHCM, "stat_prefix": "registry", "access_log": accessLog(c.Service),
 			"route_config": m{"name": "registry", "virtual_hosts": []any{m{"name": h, "domains": []any{"*"}, "routes": routes}}},
-			"http_filters":  []any{m{"name": "envoy.filters.http.router", "typed_config": m{"@type": typeRouter}}}}
+			"http_filters": []any{m{"name": "envoy.filters.http.router", "typed_config": m{"@type": typeRouter}}}}
 		chains = append(chains, m{
 			"filter_chain_match": m{"server_names": []any{h}},
 			"transport_socket": m{"name": "envoy.transport_sockets.tls", "typed_config": m{
@@ -153,7 +153,7 @@ func registryMITM(c Component) (m, []any) {
 			"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
 			"sni":   h,
 			"common_tls_context": m{"validation_context": m{
-				"trusted_ca":              m{"filename": "/etc/ssl/certs/ca-certificates.crt"},
+				"trusted_ca":                    m{"filename": "/etc/ssl/certs/ca-certificates.crt"},
 				"match_typed_subject_alt_names": []any{m{"san_type": "DNS", "matcher": m{"exact": h}}}}}}}
 		clusters = append(clusters, cl)
 	}
