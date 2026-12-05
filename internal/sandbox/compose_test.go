@@ -32,11 +32,11 @@ var fullIn = Inputs{
 		{Name: "db", Image: "hac-mcp-hac-app-12345678-db:aaaaaaaaaaaa", Workspace: "ro", Command: true},
 		{Name: "github", Image: "hac-mcp-hac-app-12345678-github:bbbbbbbbbbbb", Secrets: []string{"GITHUB_TOKEN"}},
 	},
-	Mounts:     []string{".claude", ".hac", "harness", "harness.lock", "harness.yaml", "sub/AGENTS.md"},
-	Git:        GitLayout{GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true},
-	Volumes:    []string{"node_modules", "~/.cache"},
-	Agents:     []string{"claude-code", "codex"},
-	GitName:    "Dev", GitEmail: "dev@example.com",
+	Mounts:  []string{".claude", ".hac", "harness", "harness.lock", "harness.yaml", "sub/AGENTS.md"},
+	Git:     GitLayout{GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true},
+	Volumes: []string{"node_modules", "~/.cache"},
+	Agents:  []string{"claude-code", "codex"},
+	GitName: "Dev", GitEmail: "dev@example.com",
 	Registries: true,
 }
 

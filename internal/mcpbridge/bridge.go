@@ -326,4 +326,3 @@ func SecretsEnv(dir string) ([]string, error) {
 	}
 	return env, nil
 }
-

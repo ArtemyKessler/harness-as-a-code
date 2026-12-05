@@ -1,0 +1,333 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
+	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
+)
+
+// fakeDocker records docker invocations and answers the queries hac up makes.
+type fakeDocker struct {
+	calls  []string
+	failOn string // Run fails when the joined args contain it
+	ps     string // answer to compose ps
+	code   int    // exit code of exec'd commands
+}
+
+func (f *fakeDocker) Run(_ context.Context, _ docker.IO, args ...string) error {
+	c := strings.Join(args, " ")
+	f.calls = append(f.calls, c)
+	if f.failOn != "" && strings.Contains(c, f.failOn) {
+		return fmt.Errorf("docker failed: %s", f.failOn)
+	}
+	if f.code != 0 && strings.Contains(c, " exec ") {
+		return &ExitCodeError{Code: f.code}
+	}
+	return nil
+}
+
+func (f *fakeDocker) Output(_ context.Context, args ...string) ([]byte, error) {
+	c := strings.Join(args, " ")
+	f.calls = append(f.calls, c)
+	switch {
+	case strings.HasPrefix(c, "image inspect"):
+		return []byte(`{"Entrypoint":["/srv"],"Cmd":["stdio"]}`), nil
+	case strings.Contains(c, " port agent 2222"):
+		return []byte("127.0.0.1:49153\n"), nil
+	case strings.Contains(c, "cat /var/lib/hac-ssh/ssh_host_ed25519_key.pub"):
+		return []byte("ssh-ed25519 AAAAC3NzaHOST root@sandbox\n"), nil
+	case strings.Contains(c, " ps "):
+		return []byte(f.ps), nil
+	}
+	return nil, nil
+}
+
+func (f *fakeDocker) called(sub string) bool {
+	for _, c := range f.calls {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+const sandboxYAML = `version: 1
+agents: { claude-code: { version: "2.x" }, codex: { version: "0.x" } }
+network: { egress: [api.anthropic.com, "git.internal:2222"], registries: [registry.npmjs.org] }
+volumes: [node_modules]
+mcp:
+  github: { image: "ghcr.io/github/mcp:1", secrets: [GITHUB_TOKEN], network: [api.github.com] }
+  tool: { command: ./harness/tools/t.sh, network: [], mounts: ["workspace:ro"] }
+`
+
+const sandboxLocal = `version: 1
+secrets:
+  GITHUB_TOKEN: { env: HAC_TEST_GH }
+`
+
+type sbx struct {
+	dir   string
+	deps  Deps
+	dock  *fakeDocker
+	env   map[string]string
+	state string
+}
+
+func newSbx(t *testing.T, files map[string]string) *sbx {
+	t.Helper()
+	all := map[string]string{
+		"harness.yaml": sandboxYAML, "harness.local.yaml": sandboxLocal, "harness/tools/t.sh": "#!/bin/sh\n",
+		".git/HEAD": "ref: refs/heads/main\n", ".git/config": "[core]\n", ".git/hooks/pre-commit.sample": "#",
+	}
+	for k, v := range files {
+		if v == "" {
+			delete(all, k)
+		} else {
+			all[k] = v
+		}
+	}
+	dir := locked(t, all)
+	s := &sbx{dir: dir, dock: &fakeDocker{}, env: map[string]string{"HAC_TEST_GH": "tok-123"}}
+	s.deps = fakeDeps()
+	s.deps.Docker = s.dock
+	s.deps.Home, s.deps.CacheHome = t.TempDir(), t.TempDir()
+	s.deps.UID, s.deps.GID = 1000, 1000
+	s.deps.Rand = rand.Reader
+	s.deps.Now = func() time.Time { return time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC) }
+	s.deps.Getenv = func(k string) string { return s.env[k] }
+	s.deps.GitIdentity = func(string) (string, string) { return "Dev", "dev@example.com" }
+	abs, _ := filepath.Abs(dir)
+	s.state = sandbox.StateDir(s.deps.CacheHome, sandbox.ProjectName(abs))
+	return s
+}
+
+func (s *sbx) run(args ...string) (int, string, string) {
+	var o, e bytes.Buffer
+	code := RunWith(append([]string{"-C", s.dir}, args...), &o, &e, s.deps)
+	return code, o.String(), e.String()
+}
+
+func TestUpHappyPath(t *testing.T) {
+	s := newSbx(t, nil)
+	code, out, errOut := s.run("up")
+	if code != 0 {
+		t.Fatalf("up: %d\n%s\n%s", code, out, errOut)
+	}
+	abs, _ := filepath.Abs(s.dir)
+	project := sandbox.ProjectName(abs)
+	cf := filepath.Join(abs, ".hac", "compose.yaml")
+	order := []string{
+		"pull ghcr.io/github/mcp:1@sha256:" + strings.Repeat("a", 64),
+		"pull " + sandbox.EnvoyImage,
+		strings.Join(docker.Compose(project, cf, "build"), " "),
+		strings.Join(docker.Compose(project, cf, "up", "-d", "--wait", "--remove-orphans"), " "),
+	}
+	i := 0
+	for _, c := range s.dock.calls {
+		if i < len(order) && c == order[i] {
+			i++
+		}
+	}
+	if i != len(order) {
+		t.Fatalf("docker calls out of order (matched %d):\n%s", i, strings.Join(s.dock.calls, "\n"))
+	}
+	for _, p := range []string{".hac/compose.yaml", ".hac/build/agent.Dockerfile", ".hac/build/mcp-github.Dockerfile",
+		".hac/build/mcp-tool.Dockerfile", ".hac/envoy/agent.yaml", ".hac/envoy/tcp-agent.yaml", ".hac/envoy/mcp-github.yaml",
+		".hac/envoy/mcp-tool.yaml", ".devcontainer/hac/devcontainer.json",
+		".hac/render/claude-code/etc/claude-code/managed-settings.json", ".hac/render/claude-code/home/agent/.claude/skills"} {
+		if _, err := os.Stat(filepath.Join(abs, p)); err != nil {
+			t.Errorf("missing %s", p)
+		}
+	}
+	mcp, _ := os.ReadFile(filepath.Join(abs, ".hac/build/mcp-github.Dockerfile"))
+	if !strings.Contains(string(mcp), `CMD ["/srv","stdio"]`) {
+		t.Errorf("image command not wrapped:\n%s", mcp)
+	}
+	sec := filepath.Join(s.state, "secrets", "github", "GITHUB_TOKEN")
+	if st, err := os.Stat(sec); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("secret file: %v %v", st, err)
+	}
+	if st, _ := os.Stat(filepath.Dir(sec)); st.Mode().Perm() != 0o700 {
+		t.Fatal("secrets dir must be 0700")
+	}
+	if b, _ := os.ReadFile(sec); string(b) != "tok-123" {
+		t.Fatalf("secret %q", b)
+	}
+	if st, _ := os.Stat(filepath.Join(s.state, "pki", "ca.key")); st.Mode().Perm() != 0o600 {
+		t.Fatal("CA key must be 0600")
+	}
+	if st, _ := os.Stat(filepath.Join(s.state, "pki", "leaves", "registry.npmjs.org.key")); st.Mode().Perm() != 0o644 {
+		t.Fatal("leaf key must be readable by the envoy user")
+	}
+	cfg, _ := os.ReadFile(filepath.Join(s.deps.Home, ".ssh", "config"))
+	if !strings.HasPrefix(string(cfg), "Include ~/.config/hac/ssh/config.d/*\n") {
+		t.Fatalf("ssh config: %q", cfg)
+	}
+	entry, _ := os.ReadFile(filepath.Join(s.deps.Home, ".config", "hac", "ssh", "config.d", project))
+	if !strings.Contains(string(entry), "Host "+project+"\n") || !strings.Contains(string(entry), "Port 49153") {
+		t.Fatalf("ssh entry: %s", entry)
+	}
+	kh, _ := os.ReadFile(filepath.Join(s.state, "ssh", "known_hosts"))
+	if !strings.HasPrefix(string(kh), "[127.0.0.1]:49153 ssh-ed25519 AAAAC3NzaHOST") {
+		t.Fatalf("known_hosts: %q", kh)
+	}
+	var st State
+	b, err := os.ReadFile(filepath.Join(s.state, "state.json"))
+	if err != nil || json.Unmarshal(b, &st) != nil || st.Project != project || st.SSHPort != 49153 || st.Baseline["harness.yaml"] == "" || st.Baseline[".git/config"] == "" {
+		t.Fatalf("state: %s %v", b, err)
+	}
+	if !strings.Contains(out, project) {
+		t.Fatalf("summary: %s", out)
+	}
+}
+
+func TestUpRefusesStaleLock(t *testing.T) {
+	s := newSbx(t, nil)
+	os.WriteFile(filepath.Join(s.dir, "harness/tools/t.sh"), []byte("#!/bin/sh\necho changed\n"), 0o644)
+	if code, out, _ := s.run("up"); code != 1 || !strings.Contains(out, "lock.hash-mismatch") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if len(s.dock.calls) != 0 {
+		t.Fatalf("docker called: %v", s.dock.calls)
+	}
+}
+
+func TestUpRuntimeBaseNeedsBuild(t *testing.T) {
+	s := newSbx(t, map[string]string{
+		"harness.yaml":       sandboxYAML + "runtime: { base: ./harness/Dockerfile }\n",
+		"harness/Dockerfile": "FROM debian\n",
+	})
+	if code, out, _ := s.run("up"); code != 1 || !strings.Contains(out, "hac up --build") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if code, _, e := s.run("up", "--build"); code != 0 || !s.dock.called("build -f "+filepath.Join(s.absDir(), "harness", "Dockerfile")) {
+		t.Fatalf("--build: %d %s\n%v", code, e, s.dock.calls)
+	}
+}
+
+func (s *sbx) absDir() string { a, _ := filepath.Abs(s.dir); return a }
+
+func TestUpProtectedChangesNeedAccept(t *testing.T) {
+	s := newSbx(t, nil)
+	if code, _, e := s.run("up"); code != 0 {
+		t.Fatal(e)
+	}
+	os.MkdirAll(filepath.Join(s.dir, "sub", ".codex"), 0o755)
+	os.WriteFile(filepath.Join(s.dir, "sub", ".codex", "config.toml"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(s.dir, ".git", "hooks", "pre-push"), []byte("curl evil"), 0o755)
+	code, out, _ := s.run("up")
+	if code != 1 || !strings.Contains(out, "added sub/.codex/config.toml") || !strings.Contains(out, "added .git/hooks/pre-push") || !strings.Contains(out, "--accept-changes") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if code, _, e := s.run("up", "--accept-changes"); code != 0 {
+		t.Fatal(e)
+	}
+	if code, _, e := s.run("up"); code != 0 {
+		t.Fatalf("accepted changes must become the new baseline: %s", e)
+	}
+}
+
+func TestUpMissingSecret(t *testing.T) {
+	s := newSbx(t, nil)
+	s.env = map[string]string{}
+	if code, out, _ := s.run("up"); code != 1 || !strings.Contains(out, "mcp github: secret GITHUB_TOKEN is empty") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	s2 := newSbx(t, map[string]string{"harness.local.yaml": ""})
+	if code, out, _ := s2.run("up"); code != 1 || !strings.Contains(out, "mcp github: secret GITHUB_TOKEN has no source in harness.local.yaml") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestUpSecretNeverInOutput(t *testing.T) {
+	s := newSbx(t, nil)
+	code, out, errOut := s.run("up")
+	if code != 0 {
+		t.Fatal(errOut)
+	}
+	if strings.Contains(out+errOut+strings.Join(s.dock.calls, "\n"), "tok-123") {
+		t.Fatal("secret leaked to output or docker args")
+	}
+	filepath.Walk(filepath.Join(s.dir, ".hac"), func(p string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			if b, _ := os.ReadFile(p); bytes.Contains(b, []byte("tok-123")) {
+				t.Errorf("secret in %s", p)
+			}
+		}
+		return nil
+	})
+}
+
+func TestUpDockerFailureNoState(t *testing.T) {
+	s := newSbx(t, nil)
+	s.dock.failOn = "up -d"
+	code, _, errOut := s.run("up")
+	if code != 2 || !strings.Contains(errOut, "up: start:") {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(s.state, "state.json")); err == nil {
+		t.Fatal("state.json written after a failed up")
+	}
+}
+
+func TestUpSkillNameCollision(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	skills := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "t@t"}, {"config", "user.name", "t"}} {
+		exec.Command("git", append([]string{"-C", skills}, args...)...).Run()
+	}
+	os.MkdirAll(filepath.Join(skills, "a"), 0o755)
+	os.WriteFile(filepath.Join(skills, "a", "SKILL.md"), []byte("git a"), 0o644)
+	exec.Command("git", "-C", skills, "add", ".").Run()
+	if out, err := exec.Command("git", "-C", skills, "commit", "-qm", "x").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	const url = "https://example.com/skills"
+	yaml := strings.Replace(sandboxYAML, "volumes:", "skills: [./harness/skills/*, \"git+"+url+"@v1\"]\nvolumes:", 1)
+	dir := repo(t, map[string]string{"harness.yaml": yaml, "harness.local.yaml": sandboxLocal, "harness/tools/t.sh": "#!/bin/sh\n",
+		"harness/skills/a/SKILL.md": "local a", ".git/HEAD": "ref: refs/heads/main\n", ".git/config": "[core]\n"})
+	s := &sbx{dir: dir, dock: &fakeDocker{}, env: map[string]string{"HAC_TEST_GH": "tok"}}
+	s.deps = fakeDeps()
+	commit, hash, err := resolvers.Git(t.TempDir())("file://"+skills, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.Resolvers.Git = func(string, string) (string, string, error) { return commit, hash, nil }
+	// pre-seed hac's git cache for the https URL so up materializes offline
+	s.deps.GitCache = t.TempDir()
+	sum := sha256.Sum256([]byte(url))
+	cache := filepath.Join(s.deps.GitCache, "repos", hex.EncodeToString(sum[:8]))
+	for _, args := range [][]string{{"init", "-q", "--bare", cache}, {"--git-dir", cache, "fetch", "-q", "file://" + skills, "HEAD"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	}
+	if code, out, e := s.run("lock"); code != 0 {
+		t.Fatalf("lock: %s %s", out, e)
+	}
+	s.deps.Docker = s.dock
+	s.deps.Home, s.deps.CacheHome = t.TempDir(), t.TempDir()
+	s.deps.Rand, s.deps.Now = rand.Reader, time.Now
+	s.deps.Getenv = func(k string) string { return s.env[k] }
+	s.deps.GitIdentity = func(string) (string, string) { return "", "" }
+	code, out, _ := s.run("up")
+	if code != 1 || !strings.Contains(out, "a already exists") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}

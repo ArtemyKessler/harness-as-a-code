@@ -119,8 +119,8 @@ func envoyService(in Inputs, name, config string, nets m, extra []any) m {
 	vols := append([]any{bind(path.Join(in.Root, ".hac", "envoy", config), "/etc/envoy/envoy.yaml", true)}, extra...)
 	return with(m{
 		"image": EnvoyImage, "user": "101:101", "read_only": true, "tmpfs": []any{"/tmp"},
-		"command":  []any{"-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"},
-		"volumes":  vols, "networks": nets, "restart": "unless-stopped",
+		"command": []any{"-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"},
+		"volumes": vols, "networks": nets, "restart": "unless-stopped",
 		"labels": m{"dev.hac.project": in.Project, "dev.hac.role": "egress"},
 	}, nil)
 }
@@ -200,8 +200,8 @@ func Compose(in Inputs) ([]byte, error) {
 	services["agent"] = with(m{
 		"image": in.AgentImage, "build": m{"context": path.Join(in.Root, ".hac", "build"), "dockerfile": "agent.Dockerfile"},
 		"init": true, "hostname": "sandbox",
-		"cap_add":     []any{"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID", "SYS_CHROOT"},
-		"networks":    agentNets, "environment": env, "volumes": vols,
+		"cap_add":  []any{"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID", "SYS_CHROOT"},
+		"networks": agentNets, "environment": env, "volumes": vols,
 		"ports":       []any{"127.0.0.1::2222"},
 		"healthcheck": m{"test": []any{"CMD", "/usr/local/lib/hac/hac", "probe", "tcp://127.0.0.1:2222"}, "interval": "5s", "timeout": "3s", "retries": 30},
 		"labels":      m{"dev.hac.project": in.Project, "dev.hac.role": "agent"},
