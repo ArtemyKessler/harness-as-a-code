@@ -503,7 +503,65 @@ func applyTeam(dir string, d Deps, r *requests.Request, stdout, stderr io.Writer
 	return nil
 }
 
-// applyPersonal is implemented with Task 8.
+// applyPersonal writes harness.local.yaml after a policy check on the result and the
+// human's confirmation (personal requests never weaken the team layer, spec §5.3).
 func applyPersonal(dir string, d Deps, r *requests.Request, yes bool, stdout, stderr io.Writer) error {
-	return fail(stderr, "personal-layer requests are not supported yet")
+	if err := checkPaths(dir, r); err != nil {
+		return fail(stderr, "%v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	c := r.Changes[0] // checkPaths admits only harness.local.yaml, and Validate no duplicates
+	old, _ := fs.ReadFile(root.FS(), requests.LocalFile)
+	fmt.Fprint(stdout, requests.Sanitize(unifiedDiff(requests.LocalFile, string(old), c.Content, c.Delete, 2000)))
+	if _, vs, err := policy.Resolve(harnessmcp.Overlay(root.FS(), r.Changes)); err != nil {
+		return fail(stderr, "proposed harness.local.yaml does not load: %s", requests.Sanitize(err.Error()))
+	} else if len(vs) > 0 {
+		for _, v := range vs {
+			fmt.Fprintln(stdout, requests.Sanitize(v.String()))
+		}
+		return fail(stderr, "request %s would break the harness policy; not applied", r.ID)
+	}
+	if !yes {
+		if !d.TTY || d.Stdin == nil {
+			return fail(stderr, "confirmation needed: run in a terminal or pass --yes")
+		}
+		fmt.Fprint(stdout, "apply to harness.local.yaml? [y/N] ")
+		var answer string
+		fmt.Fscanln(d.Stdin, &answer)
+		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+			return fail(stderr, "not applied")
+		}
+	}
+	target := filepath.Join(dir, requests.LocalFile)
+	if c.Delete {
+		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		mode := os.FileMode(0o644)
+		if fi, err := os.Stat(target); err == nil {
+			mode = fi.Mode().Perm()
+		}
+		if err := writeAtomic(target, []byte(c.Content)); err != nil {
+			return err
+		}
+		if err := os.Chmod(target, mode); err != nil {
+			return err
+		}
+	}
+	by := d.decider(dir)
+	if err := (requests.Store{Dir: requestsDir(dir)}).Decide(r.ID, requests.StatusApplied,
+		requests.Decision{At: d.now().UTC(), By: by}); err != nil {
+		return fail(stderr, "harness.local.yaml written, but recording the decision failed: %v", err)
+	}
+	if err := hostEvent(dir, d, audit.RequestApplied, "harness change request applied",
+		map[string]any{"hac.request_id": r.ID, "hac.by": by, "hac.layer": string(r.Layer)}); err != nil {
+		fmt.Fprintln(stderr, "warning: journal:", err)
+	}
+	fmt.Fprintf(stdout, "harness.local.yaml updated (request %s); run hac up to use it\n", r.ID)
+	return nil
 }

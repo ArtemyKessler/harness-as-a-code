@@ -277,3 +277,65 @@ func TestRequestsUnknownAndAmbiguousID(t *testing.T) {
 		t.Fatalf("code %d %s", code, e)
 	}
 }
+
+const personalOK = "version: 1\nmodel: { claude-code: opus }\n"
+
+func localFile(t *testing.T, r *reqRig) string {
+	b, _ := os.ReadFile(filepath.Join(r.dir, "harness.local.yaml"))
+	return string(b)
+}
+
+func TestRequestsApplyPersonalWithYes(t *testing.T) {
+	r := newReqRig(t)
+	r.file(t, "20261206-aaaa0000", requests.Personal, requests.ChangeSpec{Path: "harness.local.yaml", Content: personalOK})
+	code, out, e := r.run("requests", "apply", "20261206-aaaa0000", "--yes")
+	if code != 0 || !strings.Contains(out, "+model: { claude-code: opus }") || !strings.Contains(out, "run hac up to use it") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if localFile(t, r) != personalOK {
+		t.Fatal("harness.local.yaml not written")
+	}
+	q, _ := (requests.Store{Dir: filepath.Join(r.dir, ".hac", "requests")}).Load("20261206-aaaa0000")
+	if q.Status != "applied" || q.Decision.Branch != "" {
+		t.Fatalf("%+v", q)
+	}
+	if ev := hostEvents(t, r.dir); len(ev) != 1 || ev[0].Event() != audit.RequestApplied {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestRequestsApplyPersonalNeedsConfirm(t *testing.T) {
+	r := newReqRig(t)
+	r.file(t, "20261206-aaaa0000", requests.Personal, requests.ChangeSpec{Path: "harness.local.yaml", Content: personalOK})
+	code, _, e := r.run("requests", "apply", "20261206-aaaa0000")
+	if code != 1 || !strings.Contains(e, "--yes") || localFile(t, r) != "" {
+		t.Fatalf("code %d: %s", code, e)
+	}
+}
+
+func TestRequestsApplyPersonalAnswerNo(t *testing.T) {
+	r := newReqRig(t)
+	r.deps.TTY, r.deps.Stdin = true, strings.NewReader("n\n")
+	r.file(t, "20261206-aaaa0000", requests.Personal, requests.ChangeSpec{Path: "harness.local.yaml", Content: personalOK})
+	code, out, _ := r.run("requests", "apply", "20261206-aaaa0000")
+	if code != 1 || !strings.Contains(out, "apply to harness.local.yaml? [y/N]") || localFile(t, r) != "" {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	q, _ := (requests.Store{Dir: filepath.Join(r.dir, ".hac", "requests")}).Load("20261206-aaaa0000")
+	if q.Status != "pending" {
+		t.Fatal(q.Status)
+	}
+	r.deps.Stdin = strings.NewReader("y\n")
+	if code, out, e := r.run("requests", "apply", "20261206-aaaa0000"); code != 0 || localFile(t, r) != personalOK {
+		t.Fatalf("yes: code %d %s %s", code, out, e)
+	}
+}
+
+func TestRequestsApplyPersonalPolicyViolation(t *testing.T) {
+	r := newReqRig(t)
+	r.file(t, "20261206-aaaa0000", requests.Personal, requests.ChangeSpec{Path: "harness.local.yaml", Content: "version: 1\nnetwork: { egress: [evil.test] }\n"})
+	code, out, e := r.run("requests", "apply", "20261206-aaaa0000", "--yes")
+	if code != 1 || !strings.Contains(out+e, "local.egress") || localFile(t, r) != "" {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
