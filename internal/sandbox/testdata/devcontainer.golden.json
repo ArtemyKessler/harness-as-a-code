@@ -1,0 +1,11 @@
+{
+  "dockerComposeFile": [
+    "../../.hac/compose.yaml"
+  ],
+  "name": "hac: hac-app-12345678",
+  "overrideCommand": false,
+  "remoteUser": "agent",
+  "service": "agent",
+  "shutdownAction": "none",
+  "workspaceFolder": "/workspace"
+}

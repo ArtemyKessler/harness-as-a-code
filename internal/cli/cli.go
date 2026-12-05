@@ -354,7 +354,7 @@ func initRepo(dir string, stdout io.Writer) error {
 	gi := filepath.Join(dir, ".gitignore")
 	existing, _ := os.ReadFile(gi)
 	var add []string
-	for _, line := range []string{"harness.local.yaml", ".hac/"} {
+	for _, line := range []string{"harness.local.yaml", ".hac/", ".devcontainer/hac/"} {
 		if !slices.Contains(strings.Split(string(existing), "\n"), line) {
 			add = append(add, line)
 		}

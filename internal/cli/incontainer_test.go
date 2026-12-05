@@ -45,3 +45,14 @@ func TestRuntimeImageDefault(t *testing.T) {
 		t.Fatal(version.RuntimeImage)
 	}
 }
+
+func TestInitGitignoreDevcontainer(t *testing.T) {
+	dir := t.TempDir()
+	if code, _, e := run("-C", dir, "init"); code != 0 {
+		t.Fatal(e)
+	}
+	gi, _ := os.ReadFile(dir + "/.gitignore")
+	if !strings.Contains(string(gi), ".devcontainer/hac/\n") {
+		t.Fatalf(".gitignore = %q", gi)
+	}
+}
