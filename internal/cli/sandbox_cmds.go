@@ -1,0 +1,265 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
+)
+
+// DriftItem is one way the sandbox differs from the declaration, lock or last hac up.
+type DriftItem struct{ Kind, Path, Msg string } // Kind: generated | protected | git | lock | sandbox
+
+func (i DriftItem) String() string { return fmt.Sprintf("%s %s: %s", i.Kind, i.Path, i.Msg) }
+
+var errNotUp = errors.New("sandbox is not up: run hac up")
+
+// drift re-renders everything offline and compares it with the files on disk, the state
+// recorded by hac up and the running containers (spec §6 hac drift).
+func drift(ctx context.Context, dir string, d Deps, stdout io.Writer) ([]DriftItem, *State, sandboxPaths, error) {
+	p, err := pathsFor(dir, d)
+	if err != nil {
+		return nil, nil, p, err
+	}
+	st, err := loadState(p.state)
+	if err != nil {
+		return nil, nil, p, err
+	}
+	if st == nil {
+		return nil, nil, p, errNotUp
+	}
+	var items []DriftItem
+	pr, err := prepare(dir, d, upOpts{build: st.LocalBuild}, stdout, func(ref string) ([]string, error) {
+		c, ok := st.ImageCommands[ref]
+		if !ok {
+			return nil, fmt.Errorf("image %s was not part of the last hac up", ref)
+		}
+		return c, nil
+	})
+	if err != nil {
+		var ee exitError
+		if errors.As(err, &ee) {
+			return []DriftItem{{"lock", "harness", "declaration, policies or harness.lock fail (see above)"}}, st, p, nil
+		}
+		return nil, nil, p, err
+	}
+	gen := map[string][]byte{}
+	for rel, b := range pr.gen {
+		gen[rel] = b
+	}
+	for agent, fset := range pr.render {
+		for cp, b := range fset {
+			gen[".hac/render/"+agent+cp] = b
+		}
+	}
+	gen[".hac/render/snapshot.json"] = render.JSON(pr.snapshot)
+	for _, rel := range sortedKeys(gen) {
+		disk, err := os.ReadFile(filepath.Join(p.root, filepath.FromSlash(rel)))
+		if err != nil {
+			items = append(items, DriftItem{"generated", rel, "missing"})
+		} else if !bytes.Equal(disk, gen[rel]) {
+			items = append(items, DriftItem{"generated", rel, "differs from the declaration (edited by hand or stale)"})
+		}
+	}
+	if sha(pr.lockBytes) != st.LockHash {
+		items = append(items, DriftItem{"lock", "harness.lock", "changed since hac up"})
+	}
+	for _, c := range sandbox.Diff(st.Baseline, pr.baseline) {
+		kind := "protected"
+		if strings.HasPrefix(c.Path, ".git/") {
+			kind = "git"
+		}
+		items = append(items, DriftItem{kind, c.Path, c.Kind})
+	}
+	running, err := servicesState(ctx, d.Docker, p)
+	if err != nil {
+		return nil, nil, p, err
+	}
+	for _, svc := range expectedServices(pr) {
+		switch s, ok := running[svc]; {
+		case !ok:
+			items = append(items, DriftItem{"sandbox", svc, "not running"})
+		case s != "running":
+			items = append(items, DriftItem{"sandbox", svc, s})
+		}
+	}
+	return items, st, p, nil
+}
+
+func expectedServices(pr *prepared) []string {
+	var out []string
+	for _, c := range pr.components {
+		out = append(out, "egress-"+c.Service)
+		if c.Service != "agent" {
+			out = append(out, c.Service)
+		} else {
+			out = append(out, "agent")
+		}
+		if len(c.TCP()) > 0 {
+			out = append(out, "tcp-"+c.Service)
+		}
+	}
+	return out
+}
+
+// servicesState maps service → "running" or its state/health problem.
+func servicesState(ctx context.Context, dk docker.Runner, p sandboxPaths) (map[string]string, error) {
+	out, err := dk.Output(ctx, docker.Compose(p.project, p.compose, "ps", "--all", "--format", "json")...)
+	if err != nil {
+		return nil, err
+	}
+	type row struct{ Service, State, Health string }
+	var rows []row
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &rows); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, l := range bytes.Split(trimmed, []byte("\n")) {
+			var r row
+			if len(bytes.TrimSpace(l)) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(l, &r); err != nil {
+				return nil, err
+			}
+			rows = append(rows, r)
+		}
+	}
+	res := map[string]string{}
+	for _, r := range rows {
+		switch {
+		case r.State != "running":
+			res[r.Service] = r.State
+		case r.Health != "" && r.Health != "healthy":
+			res[r.Service] = r.Health
+		default:
+			res[r.Service] = "running"
+		}
+	}
+	return res, nil
+}
+
+func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Writer) {
+	root.AddCommand(&cobra.Command{
+		Use: "drift", Short: "Compare the running sandbox with the declaration, lock and last hac up",
+		RunE: func(c *cobra.Command, _ []string) error {
+			items, _, _, err := drift(c.Context(), *dir, d, stdout)
+			if err != nil {
+				return err
+			}
+			for _, i := range items {
+				fmt.Fprintln(stdout, i)
+			}
+			if len(items) > 0 {
+				return exitError{ExitViolations}
+			}
+			return nil
+		},
+	})
+
+	execIn := func(ctx context.Context, p sandboxPaths, args ...string) error {
+		tty := "-T"
+		if d.TTY {
+			tty = "-it"
+		}
+		full := docker.Compose(p.project, p.compose, append([]string{"exec", tty}, args...)...)
+		err := d.Docker.Run(ctx, docker.IO{Stdin: d.Stdin, Stdout: stdout, Stderr: stderr}, full...)
+		if code := exitCodeOf(err); code != 0 {
+			return exitError{code}
+		}
+		return err
+	}
+
+	root.AddCommand(&cobra.Command{
+		Use: "run <agent> [-- args...]", Short: "Start an agent inside the sandbox (terminal)",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			r, _, _, err := resolve(*dir)
+			if err != nil {
+				return err
+			}
+			bin, ok := incontainer.AgentBins[args[0]]
+			if _, declared := r.Effective.Agents[args[0]]; !ok || !declared {
+				return fmt.Errorf("agent %q is not declared in harness.yaml", args[0])
+			}
+			items, _, p, err := drift(c.Context(), *dir, d, stdout)
+			if err != nil {
+				return err
+			}
+			if len(items) > 0 {
+				for _, i := range items {
+					fmt.Fprintln(stdout, i)
+				}
+				fmt.Fprintln(stdout, "the sandbox drifted from the harness: review the changes, then run hac up --accept-changes")
+				return exitError{ExitViolations}
+			}
+			return execIn(c.Context(), p, append([]string{"--user", "agent", "agent", bin}, args[1:]...)...)
+		},
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use: "shell", Short: "Open a shell in the agent container",
+		RunE: func(c *cobra.Command, _ []string) error {
+			items, _, p, err := drift(c.Context(), *dir, d, stdout)
+			if err != nil {
+				return err
+			}
+			if len(items) > 0 {
+				fmt.Fprintf(stderr, "warning: drift (%d item(s)); run hac drift\n", len(items))
+			}
+			return execIn(c.Context(), p, "--user", "agent", "agent", "bash", "-l")
+		},
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use: "exec -- <command> [args...]", Short: "Run a project command inside the sandbox",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			p, err := pathsFor(*dir, d)
+			if err != nil {
+				return err
+			}
+			return execIn(c.Context(), p, append([]string{"--user", "agent", "-w", render.Workspace, "agent"}, args...)...)
+		},
+	})
+
+	var volumes bool
+	down := &cobra.Command{
+		Use: "down", Short: "Stop the sandbox (named volumes are kept unless --volumes)",
+		RunE: func(c *cobra.Command, _ []string) error {
+			p, err := pathsFor(*dir, d)
+			if err != nil {
+				return err
+			}
+			args := []string{"down"}
+			if volumes {
+				args = append(args, "--volumes")
+			}
+			if err := d.Docker.Run(c.Context(), docker.IO{Stdout: stderr, Stderr: stderr}, docker.Compose(p.project, p.compose, args...)...); err != nil {
+				return fmt.Errorf("down: %w", err)
+			}
+			for _, f := range []string{sshEntryPath(d, p.project), filepath.Join(p.state, "state.json")} {
+				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	down.Flags().BoolVar(&volumes, "volumes", false, "also remove the sandbox's named volumes")
+	root.AddCommand(down)
+}

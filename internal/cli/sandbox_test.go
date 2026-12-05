@@ -331,3 +331,148 @@ func TestUpSkillNameCollision(t *testing.T) {
 		t.Fatalf("code %d: %s", code, out)
 	}
 }
+
+const psHealthy = `{"Service":"agent","State":"running","Health":"healthy"}
+{"Service":"egress-agent","State":"running","Health":""}
+{"Service":"tcp-agent","State":"running","Health":""}
+{"Service":"mcp-github","State":"running","Health":"healthy"}
+{"Service":"egress-mcp-github","State":"running","Health":""}
+{"Service":"mcp-tool","State":"running","Health":"healthy"}
+{"Service":"egress-mcp-tool","State":"running","Health":""}
+`
+
+func upped(t *testing.T) *sbx {
+	t.Helper()
+	s := newSbx(t, nil)
+	if code, out, e := s.run("up"); code != 0 {
+		t.Fatalf("up: %s %s", out, e)
+	}
+	s.dock.ps = psHealthy
+	s.dock.calls = nil
+	return s
+}
+
+func TestDriftClean(t *testing.T) {
+	s := upped(t)
+	if code, out, e := s.run("drift"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	for _, c := range s.dock.calls {
+		if strings.HasPrefix(c, "pull") || strings.Contains(c, "image inspect") {
+			t.Fatalf("drift must not pull or inspect: %s", c)
+		}
+	}
+}
+
+func TestDriftGeneratedEdited(t *testing.T) {
+	s := upped(t)
+	f := filepath.Join(s.dir, ".hac", "render", "claude-code", "etc", "claude-code", "managed-settings.json")
+	os.WriteFile(f, []byte("{}"), 0o644)
+	os.WriteFile(filepath.Join(s.dir, ".hac", "compose.yaml"), []byte("x"), 0o644)
+	code, out, _ := s.run("drift")
+	if code != 1 || !strings.Contains(out, "generated .hac/render/claude-code/etc/claude-code/managed-settings.json") || !strings.Contains(out, "generated .hac/compose.yaml") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestDriftNewProtectedFile(t *testing.T) {
+	s := upped(t)
+	os.MkdirAll(filepath.Join(s.dir, "sub", ".claude"), 0o755)
+	os.WriteFile(filepath.Join(s.dir, "sub", ".claude", "settings.json"), []byte("{}"), 0o644)
+	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "protected sub/.claude/settings.json: added") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestDriftGitHook(t *testing.T) {
+	s := upped(t)
+	os.WriteFile(filepath.Join(s.dir, ".git", "hooks", "pre-push"), []byte("x"), 0o755)
+	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "git .git/hooks/pre-push: added") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestDriftSandboxDown(t *testing.T) {
+	s := upped(t)
+	s.dock.ps = strings.Replace(psHealthy, `"Service":"mcp-tool","State":"running"`, `"Service":"mcp-tool","State":"exited"`, 1)
+	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "sandbox mcp-tool: exited") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestDriftNotUp(t *testing.T) {
+	s := newSbx(t, nil)
+	if code, _, e := s.run("drift"); code != 2 || !strings.Contains(e, "sandbox is not up: run hac up") {
+		t.Fatalf("code %d: %s", code, e)
+	}
+}
+
+func TestRunRefusesOnDrift(t *testing.T) {
+	s := upped(t)
+	os.WriteFile(filepath.Join(s.dir, ".git", "hooks", "pre-push"), []byte("x"), 0o755)
+	code, out, _ := s.run("run", "claude-code")
+	if code != 1 || !strings.Contains(out, "hac up --accept-changes") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if s.dock.called(" exec ") {
+		t.Fatal("agent started despite drift")
+	}
+}
+
+func TestRunUnknownAgent(t *testing.T) {
+	s := upped(t)
+	if code, _, _ := s.run("run", "cursor"); code != 2 {
+		t.Fatal(code)
+	}
+}
+
+func TestRunExecArgs(t *testing.T) {
+	s := upped(t)
+	if code, out, e := s.run("run", "codex", "--", "--version"); code != 0 {
+		t.Fatalf("%s %s", out, e)
+	}
+	want := "exec -T --user agent agent codex --version"
+	if !s.dock.called(want) {
+		t.Fatalf("want %q in %v", want, s.dock.calls)
+	}
+	s.deps.TTY = true
+	s.run("run", "claude-code")
+	if !s.dock.called("exec -it --user agent agent claude") {
+		t.Fatalf("tty: %v", s.dock.calls)
+	}
+}
+
+func TestExecPropagatesExitCode(t *testing.T) {
+	s := upped(t)
+	s.dock.code = 3
+	code, _, _ := s.run("exec", "--", "npm", "test")
+	if code != 3 || !s.dock.called("exec -T --user agent -w /workspace agent npm test") {
+		t.Fatalf("code %d %v", code, s.dock.calls)
+	}
+}
+
+func TestShellWarnsOnDrift(t *testing.T) {
+	s := upped(t)
+	os.WriteFile(filepath.Join(s.dir, ".git", "hooks", "pre-push"), []byte("x"), 0o755)
+	code, _, e := s.run("shell")
+	if code != 0 || !strings.Contains(e, "warning: drift") || !s.dock.called("exec -T --user agent agent bash -l") {
+		t.Fatalf("code %d %s %v", code, e, s.dock.calls)
+	}
+}
+
+func TestDownRemovesSSHEntry(t *testing.T) {
+	s := upped(t)
+	abs, _ := filepath.Abs(s.dir)
+	entry := sshEntryPath(s.deps, sandbox.ProjectName(abs))
+	if code, _, e := s.run("down", "--volumes"); code != 0 {
+		t.Fatal(e)
+	}
+	if !s.dock.called("down --volumes") {
+		t.Fatal(s.dock.calls)
+	}
+	for _, p := range []string{entry, filepath.Join(s.state, "state.json")} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s still exists", p)
+		}
+	}
+}

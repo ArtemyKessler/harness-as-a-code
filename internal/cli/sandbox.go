@@ -41,6 +41,8 @@ type State struct {
 	Baseline    sandbox.Baseline `json:"baseline"`
 	LocalBuild  bool             `json:"localBuild"`
 	SSHPort     int              `json:"sshPort"`
+	// ImageCommands records each image MCP's Entrypoint+Cmd so drift re-renders without Docker.
+	ImageCommands map[string][]string `json:"imageCommands,omitempty"`
 }
 
 // ExitCodeError carries the exit code of a command run in the sandbox.
@@ -176,6 +178,14 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	if err != nil {
 		return nil, err
 	}
+	// up writes .hac/ and .devcontainer/hac/ before compose starts, so they are always
+	// mounted; adding them here keeps the compose file identical on the first up and later.
+	for _, g := range []string{".hac", ".devcontainer"} {
+		if !slices.Contains(scan.Mounts, g) {
+			scan.Mounts = append(scan.Mounts, g)
+		}
+	}
+	slices.Sort(scan.Mounts)
 	hostFS := os.DirFS("/")
 	gl, err := sandbox.ReadGitLayout(hostFS, filepath.ToSlash(p.root))
 	if err != nil {
@@ -291,11 +301,14 @@ func loadState(stateDir string) (*State, error) {
 func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Writer) error {
 	dk := d.Docker
 	quiet := docker.IO{Stdout: stderr, Stderr: stderr}
+	cmds := map[string][]string{}
 	pr, err := prepare(dir, d, o, stdout, func(ref string) ([]string, error) {
 		if err := dk.Run(ctx, quiet, "pull", ref); err != nil {
 			return nil, fmt.Errorf("pull %s: %w", ref, err)
 		}
-		return docker.ImageCommand(ctx, dk, ref)
+		c, err := docker.ImageCommand(ctx, dk, ref)
+		cmds[ref] = c
+		return c, err
 	})
 	if err != nil {
 		return step("prepare", err)
@@ -416,7 +429,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	}
 
 	st := State{Project: p.project, LockHash: sha(pr.lockBytes), ComposeHash: sha(pr.gen[".hac/compose.yaml"]),
-		Baseline: pr.baseline, LocalBuild: pr.localBuild, SSHPort: port}
+		Baseline: pr.baseline, LocalBuild: pr.localBuild, SSHPort: port, ImageCommands: cmds}
 	if err := writeAtomic(filepath.Join(p.state, "state.json"), render.JSON(st)); err != nil {
 		return step("state", err)
 	}
