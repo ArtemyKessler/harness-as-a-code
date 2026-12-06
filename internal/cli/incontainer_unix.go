@@ -25,6 +25,13 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 		},
 	})
 	hook.AddCommand(&cobra.Command{
+		Use: "sync", Short: "SessionStart/UserPromptSubmit hook: sync the clone from the host remote (never blocks)",
+		RunE: func(c *cobra.Command, _ []string) error {
+			incontainer.SyncHook(c.Context(), render.Workspace, os.Stdin, stdout, stderr, incontainer.Poster(os.Getenv("HAC_AUDIT_URL")))
+			return nil
+		},
+	})
+	hook.AddCommand(&cobra.Command{
 		Use: "audit", Short: "PreToolUse/SessionEnd hook journaling tool calls (never blocks)",
 		RunE: func(*cobra.Command, []string) error {
 			incontainer.AuditHook(os.Stdin, stderr, incontainer.Poster(os.Getenv("HAC_AUDIT_URL")))
