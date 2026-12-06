@@ -261,8 +261,12 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addRequests(root, &dir, d, stdout, stderr)
 	addLogs(root, &dir, d, stdout, stderr)
 
+	authCmd := &cobra.Command{Use: "auth", Short: "Agent sign-in in the sandbox"}
+	root.AddCommand(authCmd)
+
 	addInContainer(root, stdout, stderr)
 	addInContainerUnix(root, stdout, stderr)
+	addAuthInContainer(authCmd, stdout)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError

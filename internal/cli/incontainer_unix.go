@@ -118,3 +118,21 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 		RunE: func(*cobra.Command, []string) error { return incontainer.SandboxInit(stdout, stderr) },
 	})
 }
+
+// addAuthInContainer adds the hidden sign-in helpers run inside the agent container.
+func addAuthInContainer(group *cobra.Command, stdout io.Writer) {
+	group.AddCommand(&cobra.Command{
+		Use: "key <agent>", Hidden: true, Args: cobra.ExactArgs(1),
+		Short: "Print the agent's API key (Claude Code apiKeyHelper)",
+		RunE: func(_ *cobra.Command, args []string) error {
+			return incontainer.AuthKey(args[0], incontainer.DefaultAuthPaths.Run, stdout)
+		},
+	})
+	group.AddCommand(&cobra.Command{
+		Use: "repair <agent>", Hidden: true, Args: cobra.ExactArgs(1),
+		Short: "Point the agent's credentials file at its login volume again",
+		RunE: func(_ *cobra.Command, args []string) error {
+			return incontainer.RepairCredLink(incontainer.DefaultAuthPaths.CredFile(args[0]))
+		},
+	})
+}

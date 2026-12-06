@@ -21,6 +21,7 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv("HAC_TEST_AGENTEXEC") == "1" {
 		dir := os.Getenv("HAC_TEST_DIR")
+		DefaultAuthPaths = AuthPaths{Home: filepath.Join(dir, "home"), Volume: filepath.Join(dir, "vol"), Run: filepath.Join(dir, "run"), Real: filepath.Join(dir, "real")}
 		err := AgentExec(filepath.Join(dir, "agent.lock"), filepath.Join(dir, "real"), "claude-code", []string{"30"},
 			Poster(os.Getenv("HAC_AUDIT_URL")))
 		os.Stderr.WriteString(err.Error())
@@ -68,15 +69,20 @@ func startAgent(t *testing.T, auditURL string) string {
 	t.Helper()
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "real"), 0o755)
-	os.WriteFile(filepath.Join(dir, "real", "claude"), []byte("#!/bin/sh\necho \"$HAC_AGENT $HAC_SESSION\" > \"$(dirname \"$0\")/../env\"\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, "real", "claude"), []byte("#!/bin/sh\necho \"$HAC_AGENT $HAC_SESSION\" > \"$(dirname \"$0\")/../env\"\necho \"$CLAUDE_CODE_OAUTH_TOKEN\" > \"$(dirname \"$0\")/../token\"\n"), 0o755)
+	os.MkdirAll(filepath.Join(dir, "run", "claude-code"), 0o700)
+	os.WriteFile(filepath.Join(dir, "run", "claude-code", "oauth_token"), []byte("tok-9"), 0o600)
 	c := exec.Command(os.Args[0])
 	c.Env = append(os.Environ(), "HAC_TEST_AGENTEXEC=1", "HAC_TEST_DIR="+dir, "HAC_AUDIT_URL="+auditURL,
-		"HAC_AGENTS=claude-code@2.1.0,codex@0.80.0", "HAC_LOCK_HASH=sha256:aa")
+		"HAC_AGENTS=claude-code@2.1.0,codex@0.80.0", "HAC_LOCK_HASH=sha256:aa", "HAC_AUTH=claude-code=setup_token,codex=api_key")
 	out, err := c.CombinedOutput()
 	if err != nil {
 		t.Fatalf("agent-exec: %v %s", err, out)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "env"))
+	if tok, _ := os.ReadFile(filepath.Join(dir, "token")); strings.TrimSpace(string(tok)) != "tok-9" {
+		t.Fatalf("CLAUDE_CODE_OAUTH_TOKEN = %q", tok)
+	}
 	return strings.TrimSpace(string(b))
 }
 
@@ -94,7 +100,7 @@ func TestAgentExecSessionStart(t *testing.T) {
 		t.Fatalf("agent env %q", env)
 	}
 	for _, want := range []string{`"event":"session.start"`, `"hac.agent":"claude-code"`, `"hac.agent_version":"2.1.0"`,
-		`"hac.session":"` + f[1] + `"`, `"hac.lock_hash":"sha256:aa"`, `"hac.entry":"exec"`} {
+		`"hac.session":"` + f[1] + `"`, `"hac.lock_hash":"sha256:aa"`, `"hac.entry":"exec"`, `"hac.auth_method":"setup_token"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("session.start lacks %s: %s", want, got)
 		}

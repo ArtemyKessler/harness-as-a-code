@@ -82,6 +82,12 @@ func CredFile(agent string) (link, target string) {
 	return path.Join(agentHome, f[0]), path.Join(VolumeDir, agent, f[1])
 }
 
+// CredRel returns the credentials file relative to the agent's home and to its login volume.
+func CredRel(agent string) (home, volume string) {
+	f := credFiles[agent]
+	return f[0], f[1]
+}
+
 // Effective gives every declared agent its sign-in choice: the personal one or a subscription
 // with the default profile.
 func Effective(e spec.Harness) map[string]spec.AuthChoice {

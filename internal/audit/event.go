@@ -38,6 +38,9 @@ const (
 	CloneSync       = "clone.sync"
 	CloneInit       = "clone.init"
 	AgentFetch      = "agent.fetch"
+	AuthLogin       = "auth.login"
+	AuthLogout      = "auth.logout"
+	AuthStatus      = "auth.status"
 )
 
 // Event returns the hac.event attribute.
