@@ -167,3 +167,33 @@ mcp:
 		t.Fatalf("want policy.mcp-name, got %v", vs)
 	}
 }
+
+func seedYAML(entries string) map[string]string {
+	return map[string]string{"harness.yaml": "version: 1\nagents: { claude-code: { version: \"2.x\" } }\nworkspace:\n  seed: [" + entries + "]\n"}
+}
+
+func TestSeedSecretNames(t *testing.T) {
+	for entry, bad := range map[string]bool{
+		"{.env.example: .env}":     false,
+		"{.env: .env}":             true,
+		".env.local":               true,
+		"certs/dev.PEM":            true,
+		"config/credentials.yml":   true,
+		"config/local.yml":         false,
+		"id_ed25519":               true,
+		"{.env.sample: .env}":      false,
+		"{config/a.yml: .env.dev}": true,
+	} {
+		if got := has(check(t, seedYAML(entry)), "policy.seed-secret", ""); got != bad {
+			t.Errorf("%s: violation %v, want %v", entry, got, bad)
+		}
+	}
+}
+
+func TestSeedPaths(t *testing.T) {
+	for _, entry := range []string{"../x", "/etc/x", ".git/config", ".hac/x", "CLAUDE.md", "{a.yml: ../b}"} {
+		if !has(check(t, seedYAML(entry)), "policy.seed-path", "") {
+			t.Errorf("%s accepted", entry)
+		}
+	}
+}

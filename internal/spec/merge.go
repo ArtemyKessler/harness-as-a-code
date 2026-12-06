@@ -77,6 +77,9 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 		if len(l.Volumes) > 0 {
 			add("local.field", "volumes", "volumes are set by the team layer")
 		}
+		if len(l.Workspace.Seed) > 0 {
+			add("local.field", "workspace", "workspace is team-only; change it through a team request")
+		}
 		teamSecrets := map[string]bool{}
 		for _, m := range t.MCP {
 			for _, sec := range m.Secrets {
