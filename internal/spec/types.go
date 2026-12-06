@@ -1,6 +1,12 @@
 // Package spec defines the harness declaration model and loads it from harness.yaml.
 package spec
 
+import (
+	"fmt"
+
+	"gopkg.in/yaml.v3"
+)
+
 // Harness is one layer of the declaration (harness.yaml or harness.local.yaml).
 type Harness struct {
 	Version      int                     `yaml:"version"`
@@ -16,6 +22,31 @@ type Harness struct {
 	Volumes      []string                `yaml:"volumes"`
 	Autonomy     string                  `yaml:"autonomy"`
 	Secrets      map[string]SecretSource `yaml:"secrets"`
+	Workspace    Workspace               `yaml:"workspace"`
+}
+
+// Workspace configures the agent's clone (agent clone design §4.5). Team layer only.
+type Workspace struct {
+	Seed []SeedEntry `yaml:"seed"`
+}
+
+// SeedEntry copies a non-secret host file into the agent's clone when it is created.
+// YAML: a path (From == To) or a one-pair map {from: to}.
+type SeedEntry struct {
+	From, To string
+}
+
+// UnmarshalYAML accepts "path" or {from: to}.
+func (s *SeedEntry) UnmarshalYAML(n *yaml.Node) error {
+	switch {
+	case n.Kind == yaml.ScalarNode:
+		s.From, s.To = n.Value, n.Value
+		return nil
+	case n.Kind == yaml.MappingNode && len(n.Content) == 2 && n.Content[0].Kind == yaml.ScalarNode && n.Content[1].Kind == yaml.ScalarNode:
+		s.From, s.To = n.Content[0].Value, n.Content[1].Value
+		return nil
+	}
+	return fmt.Errorf("line %d: workspace.seed entry must be a path or one {from: to} pair", n.Line)
 }
 
 // Agent pins a supported agent CLI. Keys of Harness.Agents: "claude-code", "codex".

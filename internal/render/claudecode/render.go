@@ -71,17 +71,20 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		AllowManagedHooksOnly:           true,
 	}
 	audit := []hookCmd{{Type: "command", Command: render.AuditCmd}}
+	sync := []hookCmd{{Type: "command", Command: render.SyncCmd}}
 	s.Hooks = map[string][]hookGroup{
 		"PreToolUse": {
 			{Matcher: "Edit|Write|MultiEdit|NotebookEdit", Hooks: []hookCmd{{Type: "command", Command: render.ProtectCmd}}},
 			{Matcher: "*", Hooks: audit},
 		},
-		"SessionEnd": {{Matcher: "*", Hooks: audit}},
+		"SessionEnd":       {{Matcher: "*", Hooks: audit}},
+		"SessionStart":     {{Matcher: "*", Hooks: sync}},
+		"UserPromptSubmit": {{Matcher: "*", Hooks: sync}},
 	}
 	for _, h := range e.Hooks.PreTool {
 		s.Hooks["PreToolUse"] = append(s.Hooks["PreToolUse"], hookGroup{
 			Matcher: h.Match,
-			Hooks:   []hookCmd{{Type: "command", Command: render.WorkspacePath(h.Run)}},
+			Hooks:   []hookCmd{{Type: "command", Command: render.HostRepoPath(h.Run)}},
 		})
 	}
 	out[ManagedDir+"/managed-settings.json"] = render.JSON(s)

@@ -248,6 +248,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	upCmd.Flags().BoolVar(&o.accept, "accept-changes", false, "accept harness path changes made since the last hac up")
 	root.AddCommand(upCmd)
 	addSandboxCommands(root, &dir, d, stdout, stderr)
+	addFetchCommand(root, &dir, d, stdout, stderr)
 	addRequests(root, &dir, d, stdout, stderr)
 	addLogs(root, &dir, d, stdout, stderr)
 

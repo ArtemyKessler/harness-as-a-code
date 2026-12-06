@@ -397,8 +397,7 @@ type repoGit struct {
 }
 
 // openRepoGit refuses a repository whose git layout points git elsewhere (a commondir file
-// where none belongs) or whose git files differ from the baseline the human accepted at the
-// last hac up.
+// where none belongs). Its git runs no hooks and no fsmonitor.
 func openRepoGit(dir string, d Deps) (*repoGit, error) {
 	p, err := pathsFor(dir, d)
 	if err != nil {
@@ -417,30 +416,6 @@ func openRepoGit(dir string, d Deps) (*repoGit, error) {
 		if _, err := os.Lstat(f); err == nil {
 			return nil, fmt.Errorf("refusing to run git: %s exists and would point git at another directory; "+
 				"the agent may have planted it: inspect and remove it, then run hac up", f)
-		}
-	}
-	prev, err := loadBaseline(p.state)
-	if err != nil {
-		return nil, err
-	}
-	if prev != nil {
-		cur, err := sandbox.GitBaseline(hostFS, gl)
-		if err != nil {
-			return nil, err
-		}
-		old := sandbox.Baseline{}
-		for k, v := range prev {
-			if strings.HasPrefix(k, ".git") {
-				old[k] = v
-			}
-		}
-		if changes := sandbox.Diff(old, cur); len(changes) > 0 {
-			var b strings.Builder
-			for _, c := range changes {
-				fmt.Fprintf(&b, "\n  %s %s", c.Kind, c.Path)
-			}
-			return nil, fmt.Errorf("refusing to run git: git files changed since the last hac up "+
-				"(the agent may have made them):%s\nreview them, then run hac up --accept-changes", b.String())
 		}
 	}
 	return &repoGit{dir: p.root, env: []string{"GIT_DIR=" + gl.GitDir, "GIT_COMMON_DIR=" + gl.CommonDir}}, nil

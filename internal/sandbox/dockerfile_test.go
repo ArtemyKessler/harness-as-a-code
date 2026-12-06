@@ -105,3 +105,12 @@ func TestAgentDockerfileGitHooks(t *testing.T) {
 		t.Error(df)
 	}
 }
+
+// The workspace volume takes the ownership of the image's /workspace when Docker creates it:
+// clone-init runs as the agent user before sandbox-init could chown it.
+func TestAgentDockerfileWorkspaceOwned(t *testing.T) {
+	df := string(AgentDockerfile(AgentImage{Base: "b", Runtime: "r", UID: 1234, GID: 5678}))
+	if !strings.Contains(df, "chown 1234:5678 /workspace") {
+		t.Fatal(df)
+	}
+}

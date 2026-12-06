@@ -78,7 +78,7 @@ func AgentDockerfile(in AgentImage) []byte {
 	w("      [ \"$old\" = agent ] || usermod -l agent -d /home/agent -m \"$old\"; usermod -g %[2]d -s /bin/bash agent; \\\n", in.UID, in.GID)
 	w("    else useradd -m -d /home/agent -u %[1]d -g %[2]d -s /bin/bash agent; fi; \\\n", in.UID, in.GID)
 	w("    usermod -p '*' agent; \\\n")
-	w("    mkdir -p /home/agent/.claude /home/agent/.codex /workspace /etc/hac /var/lib/hac-ssh; chown -R %[1]d:%[2]d /home/agent\n", in.UID, in.GID)
+	w("    mkdir -p /home/agent/.claude /home/agent/.codex /workspace /etc/hac /var/lib/hac-ssh; chown -R %[1]d:%[2]d /home/agent; chown %[1]d:%[2]d /workspace\n", in.UID, in.GID)
 	w("RUN printf '%s' > /etc/ssh/sshd_config.d/hac.conf\n", strings.ReplaceAll(sshdConfig, "\n", `\n`))
 	w("ENV HAC_SANDBOX=1\nWORKDIR %s\n", render.Workspace)
 	w("ENTRYPOINT [\"/usr/local/lib/hac/hac\",\"sandbox-init\"]\n")

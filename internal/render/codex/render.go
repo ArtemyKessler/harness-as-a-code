@@ -150,13 +150,14 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 	out[SystemDir+"/requirements.toml"] = rb.Bytes()
 
 	audit := []hookCmd{{Type: "command", Command: render.AuditCmd}}
+	sync := []hookGroup{{Matcher: "*", Hooks: []hookCmd{{Type: "command", Command: render.SyncCmd}}}}
 	pre := []hookGroup{{Matcher: "apply_patch|Edit|Write", Hooks: []hookCmd{{Type: "command", Command: ProtectCmd}}},
 		{Matcher: "*", Hooks: audit}}
 	for _, h := range e.Hooks.PreTool {
-		pre = append(pre, hookGroup{Matcher: h.Match, Hooks: []hookCmd{{Type: "command", Command: render.WorkspacePath(h.Run)}}})
+		pre = append(pre, hookGroup{Matcher: h.Match, Hooks: []hookCmd{{Type: "command", Command: render.HostRepoPath(h.Run)}}})
 	}
 	out[SystemDir+"/hooks.json"] = render.JSON(map[string]any{"hooks": map[string]any{"PreToolUse": pre,
-		"SessionEnd": []hookGroup{{Matcher: "*", Hooks: audit}}}})
+		"SessionEnd": []hookGroup{{Matcher: "*", Hooks: audit}}, "SessionStart": sync, "UserPromptSubmit": sync}})
 
 	instr, err := render.Instructions(r, fsys)
 	if err != nil {

@@ -88,32 +88,6 @@ func TestReadGitLayoutWorktree(t *testing.T) {
 	}
 }
 
-func TestGitBaselineDetectsNewHook(t *testing.T) {
-	fs := fstest.MapFS{"repo/.git/config": {Data: []byte("[core]\n")}, "repo/.git/hooks/pre-commit.sample": {Data: []byte("x")}}
-	g := GitLayout{GitDir: "/repo/.git", CommonDir: "/repo/.git"}
-	before, err := GitBaseline(fs, g)
-	if err != nil || len(before) != 2 || before[".git/config"] == "" {
-		t.Fatal(before, err)
-	}
-	fs["repo/.git/hooks/pre-push"] = &fstest.MapFile{Data: []byte("curl evil")}
-	after, _ := GitBaseline(fs, g)
-	if d := Diff(before, after); len(d) != 1 || d[0] != (Change{".git/hooks/pre-push", "added"}) {
-		t.Fatal(d)
-	}
-}
-
-func TestBaselineRecordsSymlinks(t *testing.T) {
-	fs := fstest.MapFS{"repo/.git/hooks/pre-push": {Data: []byte("/workspace/evil.sh"), Mode: iofs.ModeSymlink}}
-	b, _ := GitBaseline(fs, GitLayout{GitDir: "/repo/.git", CommonDir: "/repo/.git"})
-	if b[".git/hooks/pre-push"] != "symlink" {
-		t.Fatalf("hook symlink not recorded: %v", b)
-	}
-	r, _ := Scan(fstest.MapFS{"harness/x": {Data: []byte("/etc/passwd"), Mode: iofs.ModeSymlink}}, nil)
-	if r.Baseline["harness/x"] != "symlink:/etc/passwd" {
-		t.Fatalf("protected symlink not recorded: %v", r.Baseline)
-	}
-}
-
 // Review I1: CLAUDE.md -> AGENTS.md is the common layout. The link and what it points at are
 // harness: both are mounted read-only and recorded, so retargeting or editing the target is drift.
 func TestScanSymlinkedHarness(t *testing.T) {
@@ -157,35 +131,5 @@ func TestScanDirFSReadsLinks(t *testing.T) {
 	r, err := Scan(DirFS(dir), nil)
 	if err != nil || r.Baseline["CLAUDE.md"] != "symlink:AGENTS.md" || !slices.Contains(r.Mounts, "CLAUDE.md") {
 		t.Fatalf("%v %v %v", err, r.Baseline, r.Mounts)
-	}
-}
-
-// Review C1: the files that redirect git to another config are harness too.
-func TestGitBaselineLinks(t *testing.T) {
-	plain := fstest.MapFS{"repo/.git/config": {Data: []byte("[core]\n")}, "repo/.git/commondir": {Data: []byte("evil\n")}}
-	b, _ := GitBaseline(plain, GitLayout{DotGit: "/repo/.git", GitDir: "/repo/.git", CommonDir: "/repo/.git"})
-	if !strings.HasPrefix(b[".git/commondir"], "sha256:") {
-		t.Errorf("planted commondir not recorded: %v", b)
-	}
-	wt := fstest.MapFS{"wt/.git": {Data: []byte("gitdir: /repo/.git/worktrees/w1\n")},
-		"repo/.git/worktrees/w1/commondir": {Data: []byte("../..\n")}, "repo/.git/worktrees/w1/gitdir": {Data: []byte("/wt/.git\n")}}
-	g, _ := ReadGitLayout(wt, "/wt")
-	b, _ = GitBaseline(wt, g)
-	for _, k := range []string{".git", ".git/worktree/commondir", ".git/worktree/gitdir"} {
-		if !strings.HasPrefix(b[k], "sha256:") {
-			t.Errorf("%s not recorded: %v", k, b)
-		}
-	}
-}
-
-// Final review C1: in a worktree, a commondir planted in the (writable) common dir
-// redirects host git in the main working copy, so it is recorded too.
-func TestGitBaselineWorktreeCommonCommondir(t *testing.T) {
-	wt := fstest.MapFS{"wt/.git": {Data: []byte("gitdir: /repo/.git/worktrees/w1\n")},
-		"repo/.git/worktrees/w1/commondir": {Data: []byte("../..\n")}, "repo/.git/commondir": {Data: []byte("/evil\n")}}
-	g, _ := ReadGitLayout(wt, "/wt")
-	b, _ := GitBaseline(wt, g)
-	if !strings.HasPrefix(b[".git/common/commondir"], "sha256:") {
-		t.Errorf("commondir in the common dir not recorded: %v", b)
 	}
 }

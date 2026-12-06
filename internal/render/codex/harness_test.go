@@ -39,3 +39,41 @@ func TestRenderCodexHarnessMCPAndHooks(t *testing.T) {
 		t.Fatalf("AGENTS.md must start with the harness rule:\n%s", files[AgentsMD])
 	}
 }
+
+func TestHookRunUsesHostRepo(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "testdata", "in", "full"))
+	files, _, err := Render(r, fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ""
+	for _, b := range files {
+		all += string(b)
+	}
+	if !strings.Contains(all, "/etc/hac/repo/harness/hooks/block-dangerous.sh") || strings.Contains(all, "/workspace/harness/hooks") {
+		t.Fatal("hook commands must run the host's read-only copy")
+	}
+}
+
+func TestHarnessRuleMentionsHostRemote(t *testing.T) {
+	if !strings.Contains(render.HarnessRule, "`host`") || !strings.Contains(render.HarnessRule, "hac fetch") {
+		t.Fatal(render.HarnessRule)
+	}
+}
+
+func TestSyncHooksRendered(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "testdata", "in", "minimal"))
+	files, _, _ := Render(r, fsys)
+	var h struct {
+		Hooks map[string][]hookGroup `json:"hooks"`
+	}
+	json.Unmarshal(files[SystemDir+"/hooks.json"], &h)
+	for _, ev := range []string{"SessionStart", "UserPromptSubmit"} {
+		if g := h.Hooks[ev]; len(g) != 1 || g[0].Hooks[0].Command != render.SyncCmd {
+			t.Fatalf("%s %+v", ev, g)
+		}
+	}
+	if len(h.Hooks["SessionEnd"]) != 1 || len(h.Hooks["PreToolUse"]) < 2 {
+		t.Fatal("existing hooks lost")
+	}
+}

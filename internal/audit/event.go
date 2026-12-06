@@ -35,6 +35,9 @@ const (
 	RequestRejected = "request.rejected"
 	HostBypass      = "host.bypass"
 	Dropped         = "audit.dropped"
+	CloneSync       = "clone.sync"
+	CloneInit       = "clone.init"
+	AgentFetch      = "agent.fetch"
 )
 
 // Event returns the hac.event attribute.

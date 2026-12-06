@@ -6,7 +6,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 )
 
@@ -62,49 +61,6 @@ func ReadGitLayout(rootFS fs.FS, absRoot string) (GitLayout, error) {
 		g.WorktreeConfig = true
 	}
 	return g, nil
-}
-
-// GitBaseline hashes .git/config, .git/hooks/** of the common dir and, for a worktree,
-// its config.worktree (spec Q1): keys are ".git/config", ".git/hooks/<f>", ".git/config.worktree".
-func GitBaseline(rootFS fs.FS, g GitLayout) (Baseline, error) {
-	out := Baseline{}
-	add := func(abs, key string) error {
-		h, err := lock.HashFile(rootFS, rel(abs))
-		if err == nil {
-			out[key] = h
-		}
-		return nil
-	}
-	_ = add(path.Join(g.CommonDir, "config"), ".git/config")
-	// files that point git at another git dir or config (review C1)
-	if g.Worktree {
-		_ = add(path.Join(g.GitDir, "config.worktree"), ".git/config.worktree")
-		_ = add(g.DotGit, ".git")
-		_ = add(path.Join(g.GitDir, "commondir"), ".git/worktree/commondir")
-		_ = add(path.Join(g.GitDir, "gitdir"), ".git/worktree/gitdir")
-		// the common dir is writable in the sandbox; a commondir there redirects host git
-		// in the main working copy (final review C1)
-		_ = add(path.Join(g.CommonDir, "commondir"), ".git/common/commondir")
-	} else {
-		_ = add(path.Join(g.GitDir, "commondir"), ".git/commondir")
-	}
-	hooks := rel(path.Join(g.CommonDir, "hooks"))
-	err := fs.WalkDir(rootFS, hooks, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if p == hooks {
-				return fs.SkipAll
-			}
-			return err
-		}
-		key := ".git/hooks/" + strings.TrimPrefix(p, hooks+"/")
-		if d.Type()&fs.ModeSymlink != 0 {
-			out[key] = "symlink"
-		} else if d.Type().IsRegular() {
-			return add("/"+p, key)
-		}
-		return nil
-	})
-	return out, err
 }
 
 func rel(abs string) string { return strings.TrimPrefix(path.Clean(abs), "/") }
