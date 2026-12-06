@@ -181,3 +181,11 @@ keychain: {service: <имя>, account: <имя>}   # account необязате�
 - `hac logout` для удаления тома, том вне compose-проекта, формат имени профиля.
 - Точный список хостов входа и место ключей Codex — по документации и исходникам при реализации.
 - Как `hac auth key` и `hac login` устроены внутри (подкоманды `hac`, уже лежащего в образе).
+
+## 11. Реализация (2026-12-06)
+
+Реализовано по плану `docs/superpowers/plans/2026-12-06-hac-agent-login.md`. Уточнения по ходу:
+- Проверено на Codex 0.174.0: `codex login --with-api-key` пишет `auth.json` без сети и пишет через симлинк; `codex login status` печатает в stderr. Запись Claude через симлинк проверяется вручную; на случай замены симлинка файлом `agent-exec` и `hac login` его чинят (`hac auth repair`).
+- Claude Code 2.1.337: `claude auth login|logout|status --json`; с `apiKeyHelper` статус `authMethod: api_key_helper`. Имя поля организации в статусе подписки не проверено (разбираются `orgId`, `orgUuid`, `organizationUuid`).
+- Ключи входа Codex рендерятся в `config.toml` и `managed_config.toml` (последний перекрывает пользовательский и проектный конфиг), не в `requirements.toml`.
+- Новый том входа получает владельца из каталога образа при первом монтировании (без отдельного контейнера для chown).

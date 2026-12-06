@@ -35,9 +35,12 @@ import (
 )
 
 const (
-	echoToken  = "e2e-secret-4f1c9a"
-	hookScript = "#!/bin/sh\nexit 0\n"
-	localConf  = "mode=dev\n"
+	echoToken = "e2e-secret-4f1c9a"
+	claudeKey = "sk-ant-e2e-7d2b11"
+	// codex signs in by subscription into its own e2e profile, never a developer's real login volume
+	codexAuthVolume = "hac-auth-codex-e2e-test"
+	hookScript      = "#!/bin/sh\nexit 0\n"
+	localConf       = "mode=dev\n"
 )
 
 type env struct {
@@ -109,6 +112,9 @@ func setup() (*env, error) {
 		return s, err
 	}
 	if err := os.MkdirAll(filepath.Join(s.home, ".cache"), 0o755); err != nil {
+		return s, err
+	}
+	if err := os.WriteFile(filepath.Join(s.home, "claude-key"), []byte(claudeKey+"\n"), 0o600); err != nil {
 		return s, err
 	}
 
@@ -270,6 +276,7 @@ func (s *env) teardown() {
 	}
 	if s.project != "" {
 		s.hac("down", "--volumes", "--force")
+		_ = exec.Command("docker", "volume", "rm", codexAuthVolume).Run()
 	}
 	_ = os.RemoveAll(s.work)
 }
