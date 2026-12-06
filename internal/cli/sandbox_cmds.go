@@ -275,6 +275,11 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 				return err
 			}
 			running := agentRunning(c.Context(), d, p)
+			if running {
+				if r, _, _, err := resolve(*dir); err == nil {
+					repairCredLinks(c.Context(), d, p, r.Effective)
+				}
+			}
 			if volumes && !force {
 				// the clone volume holds the agent's work: stop the agent so nothing changes under
 				// the check, bring its branches home and refuse to destroy what a bundle cannot carry

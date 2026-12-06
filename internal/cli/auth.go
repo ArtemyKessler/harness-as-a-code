@@ -132,6 +132,20 @@ func orgMismatch(e spec.Harness, agent string, c spec.AuthChoice, st AuthState, 
 	}
 }
 
+// repairCredLinks moves credentials an agent saved by rename over its symlink into the login
+// volume, in the running container, before the container goes away (failures are ignored:
+// the next session start repairs as well).
+func repairCredLinks(ctx context.Context, d Deps, p sandboxPaths, e spec.Harness) {
+	choices := auth.Effective(e)
+	for _, a := range sortedKeys(choices) {
+		if choices[a].Method != auth.Subscription {
+			continue
+		}
+		_ = d.Docker.Run(ctx, docker.IO{}, docker.Compose(p.project, p.compose,
+			"exec", "-T", "--user", "agent", "agent", "/usr/local/lib/hac/hac", "auth", "repair", a)...)
+	}
+}
+
 // authOrgWarnings runs after hac up: a failed or slow status is skipped silently.
 func authOrgWarnings(ctx context.Context, d Deps, p sandboxPaths, e spec.Harness, stderr io.Writer) {
 	choices := auth.Effective(e)
@@ -267,21 +281,28 @@ func addAuthCommands(root, group *cobra.Command, dir *string, d Deps, stdout, st
 			ch := choices[agent]
 			prof := profile
 			if prof == "" {
+				if ch.Method != auth.Subscription {
+					fmt.Fprintf(stdout, "%s signs in with %s here; nothing to sign out (use --profile to remove a subscription login)\n", agent, ch.Method)
+					return nil
+				}
 				prof = ch.Profile
-			}
-			if prof == "" {
-				prof = auth.DefaultProfile
 			}
 			if !auth.ValidProfile(prof) {
 				return fail(stderr, "%q is not a profile name", prof)
 			}
-			if ch.Method == auth.Subscription && ch.Profile == prof && agentRunning(c.Context(), d, p) {
-				cmd := append([]string{"exec", "-T", "--user", "agent", "agent", realBin(agent)}, nativeLogout[agent]...)
+			name := auth.Volume(agent, prof)
+			// refuse before signing anything out: a container holding the volume keeps it alive
+			if users, _ := d.Docker.Output(c.Context(), "ps", "-aq", "--filter", "volume="+name); len(bytes.TrimSpace(users)) > 0 {
+				return fail(stderr, "%s is used by sandbox containers: stop sandboxes using it first (hac down)", name)
+			}
+			if ch.Method == auth.Subscription && ch.Profile == prof {
+				// the agent's own logout revokes the session; it runs in a one-shot container of this
+				// project's agent image, which mounts this profile's volume
+				cmd := append([]string{"run", "--rm", "--no-deps", "-T", "--user", "agent", "--entrypoint", realBin(agent), "agent"}, nativeLogout[agent]...)
 				if err := d.Docker.Run(c.Context(), docker.IO{Stdout: stdout, Stderr: stderr}, docker.Compose(p.project, p.compose, cmd...)...); err != nil {
-					fmt.Fprintf(stderr, "warning: %s logout failed: %v\n", agent, err)
+					fmt.Fprintf(stderr, "warning: %s logout did not run (%v); removing the login volume anyway\n", agent, err)
 				}
 			}
-			name := auth.Volume(agent, prof)
 			var errb bytes.Buffer
 			rmErr := d.Docker.Run(c.Context(), docker.IO{Stderr: &errb}, "volume", "rm", name)
 			event(audit.AuthLogout, "agent sign-out", map[string]any{"hac.agent": agent, "hac.profile": prof, "hac.ok": rmErr == nil})

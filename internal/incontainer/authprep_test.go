@@ -130,7 +130,7 @@ func TestPrepareCodexAPIKey(t *testing.T) {
 func TestPrepareCodexSubscriptionRestoresLink(t *testing.T) {
 	p := testAuthPaths(t)
 	link, target := p.CredFile("codex")
-	os.WriteFile(link, []byte(`{"OPENAI_API_KEY":"sk-2"}`), 0o600)
+	os.WriteFile(link, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-2"}`), 0o600) // as codex 0.174.0 writes it
 	if _, err := PrepareAuth("codex", spec.AuthChoice{Method: "subscription", Profile: "default"}, p, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -160,5 +160,52 @@ func TestAuthKeyPrints(t *testing.T) {
 	}
 	if err := AuthKey("codex", p.Run, &b); err == nil {
 		t.Fatal("missing key accepted")
+	}
+}
+
+// Review I3: another project's agent shares the volume and may plant a symlink, dir or FIFO there.
+func TestRepairCredLinkPlantedTargetSymlink(t *testing.T) {
+	p := testAuthPaths(t)
+	link, target := p.CredFile("codex")
+	evil := filepath.Join(t.TempDir(), "tracked.txt")
+	os.WriteFile(evil, []byte("project file"), 0o644)
+	os.Symlink(evil, target)
+	os.Symlink(target, link)
+	if err := RepairCredLink(link, target); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("planted symlink kept in the volume")
+	}
+	if b, _ := os.ReadFile(evil); string(b) != "project file" {
+		t.Fatal("followed the planted link")
+	}
+}
+
+func TestRepairCredLinkPlantedTargetDir(t *testing.T) {
+	p := testAuthPaths(t)
+	link, target := p.CredFile("claude-code")
+	os.MkdirAll(filepath.Join(target, "x"), 0o755)
+	if err := RepairCredLink(link, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatal("planted dir kept")
+	}
+	if linkTarget(t, link) != target {
+		t.Fatal("link not restored")
+	}
+}
+
+// Review M3 (upgraded): a ChatGPT login may also carry an exchanged key; it is moved, not deleted.
+func TestPrepareCodexChatGPTLoginWithKeyKept(t *testing.T) {
+	p := testAuthPaths(t)
+	link, target := p.CredFile("codex")
+	os.WriteFile(link, []byte(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-exchanged","tokens":{}}`), 0o600)
+	if _, err := PrepareAuth("codex", spec.AuthChoice{Method: "subscription", Profile: "default"}, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(target); !strings.Contains(string(b), "chatgpt") {
+		t.Fatalf("ChatGPT login lost: %q", b)
 	}
 }

@@ -613,6 +613,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := cloneInit(ctx, dk, pr, d, stdout, stderr); err != nil {
 		return step("clone", err)
 	}
+	if agentRunning(ctx, d, p) {
+		repairCredLinks(ctx, d, p, e) // recreating the container would drop a login saved by rename
+	}
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans", "--force-recreate")...); err != nil {
 		return step("start", err)
 	}

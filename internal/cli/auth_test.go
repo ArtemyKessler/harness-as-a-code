@@ -124,11 +124,11 @@ func TestLogoutRemovesVolume(t *testing.T) {
 	if !s.dock.called("volume rm hac-auth-codex-work") {
 		t.Fatalf("calls %v", s.dock.calls)
 	}
-	if s.dock.called("codex logout") {
-		t.Fatal("native logout ran for a profile the sandbox does not use")
+	if s.dock.called("agent logout") {
+		t.Fatal("native logout ran for a profile the project does not use")
 	}
 	s.dock.calls = nil
-	if code, _, _ := s.run("logout", "codex"); code != 0 || !s.dock.called("/usr/local/lib/hac/real/codex logout") || !s.dock.called("volume rm hac-auth-codex-default") {
+	if code, _, _ := s.run("logout", "codex"); code != 0 || !s.dock.called("--entrypoint /usr/local/lib/hac/real/codex agent logout") || !s.dock.called("volume rm hac-auth-codex-default") {
 		t.Fatalf("calls %v", s.dock.calls)
 	}
 }
@@ -152,5 +152,81 @@ func TestAuthEventsHaveNoSecret(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(s.dir, ".hac", "logs", "host.jsonl"))
 	if len(b) == 0 || strings.Contains(string(b), "sk-secret-1") {
 		t.Fatalf("log: %s", b)
+	}
+}
+
+// Review I2: a volume in use is refused before anything is signed out.
+func TestLogoutVolumeInUseRefusedFirst(t *testing.T) {
+	s := newSbx(t, nil)
+	s.dock.ps = runningPS
+	s.dock.out = func(c string) ([]byte, bool, error) {
+		if strings.HasPrefix(c, "ps -aq --filter volume=hac-auth-codex-default") {
+			return []byte("abc123\n"), true, nil
+		}
+		return nil, false, nil
+	}
+	code, _, e := s.run("logout", "codex")
+	if code != 1 || !strings.Contains(e, "hac down") {
+		t.Fatalf("%d %s", code, e)
+	}
+	if s.dock.called("volume rm") || s.dock.called("codex agent logout") {
+		t.Fatalf("acted on a volume in use: %v", s.dock.calls)
+	}
+}
+
+// Review I2: with the sandbox stopped, the native logout runs in a one-off agent container.
+func TestLogoutStoppedRunsNativeLogout(t *testing.T) {
+	s := newSbx(t, nil)
+	code, out, e := s.run("logout", "claude-code")
+	if code != 0 {
+		t.Fatalf("%d %s %s", code, out, e)
+	}
+	if !s.dock.called("run --rm --no-deps -T --user agent --entrypoint /usr/local/lib/hac/real/claude agent auth logout") || !s.dock.called("volume rm hac-auth-claude-code-default") {
+		t.Fatalf("calls %v", s.dock.calls)
+	}
+}
+
+// Review M2 (upgraded): a key-based project does not delete the shared default subscription login.
+func TestLogoutKeyProjectNoVolume(t *testing.T) {
+	s := newSbx(t, map[string]string{"harness.local.yaml": sandboxLocal + "  OPENAI_KEY: { env: HAC_TEST_OPENAI }\nauth: { codex: { method: api_key, secret: OPENAI_KEY } }\n"})
+	code, out, _ := s.run("logout", "codex")
+	if code != 0 || !strings.Contains(out, "nothing to sign out") || s.dock.called("volume rm") {
+		t.Fatalf("%d %s %v", code, out, s.dock.calls)
+	}
+}
+
+// Review I1: a credentials file the agent saved by rename is moved into the volume before
+// hac up recreates the container and before hac down removes it.
+func TestUpDownRepairBeforeRecreate(t *testing.T) {
+	s := newSbx(t, nil)
+	s.dock.ps = runningPS
+	if code, out, e := s.run("up"); code != 0 {
+		t.Fatalf("up: %d %s %s", code, out, e)
+	}
+	repair, recreate := -1, -1
+	for i, c := range s.dock.calls {
+		if strings.Contains(c, "hac auth repair claude-code") && repair < 0 {
+			repair = i
+		}
+		if strings.Contains(c, "up -d --wait") {
+			recreate = i
+		}
+	}
+	if repair < 0 || recreate < 0 || repair > recreate {
+		t.Fatalf("repair %d, recreate %d: %v", repair, recreate, s.dock.calls)
+	}
+	s.dock.calls = nil
+	s.run("down")
+	repair, stop := -1, -1
+	for i, c := range s.dock.calls {
+		if strings.Contains(c, "hac auth repair codex") && repair < 0 {
+			repair = i
+		}
+		if strings.Contains(c, " down") && stop < 0 {
+			stop = i
+		}
+	}
+	if repair < 0 || stop < 0 || repair > stop {
+		t.Fatalf("down: repair %d, stop %d: %v", repair, stop, s.dock.calls)
 	}
 }

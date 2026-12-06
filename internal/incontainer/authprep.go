@@ -38,7 +38,16 @@ func (p AuthPaths) CredFile(agent string) (link, target string) {
 
 // RepairCredLink makes link a symlink to target again. An agent that saved its credentials
 // by rename replaced the symlink with a file: the newer of that file and target wins.
+//
+// The login volume is shared with other projects whose agents may plant a symlink, directory
+// or FIFO in place of target: anything but a regular file there is removed first, and target
+// is never followed.
 func RepairCredLink(link, target string) error {
+	if tst, err := os.Lstat(target); err == nil && !tst.Mode().IsRegular() {
+		if err := os.RemoveAll(target); err != nil {
+			return err
+		}
+	}
 	st, err := os.Lstat(link)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -52,7 +61,7 @@ func RepairCredLink(link, target string) error {
 			return err
 		}
 	case st.Mode().IsRegular():
-		tst, terr := os.Stat(target)
+		tst, terr := os.Lstat(target)
 		if errors.Is(terr, fs.ErrNotExist) || (terr == nil && st.ModTime().After(tst.ModTime())) {
 			if err := moveInto(link, target); err != nil {
 				return err
@@ -143,7 +152,8 @@ func PrepareAuth(agent string, c spec.AuthChoice, p AuthPaths, run func(name str
 	return nil, fmt.Errorf("%s: unsupported sign-in method %q", agent, c.Method)
 }
 
-// apiKeyLogin reports whether link is a regular Codex auth.json holding an API key login.
+// apiKeyLogin reports whether link is a regular Codex auth.json of an API key login
+// (auth_mode "apikey"; a ChatGPT login may also carry an exchanged key and is kept).
 func apiKeyLogin(link string) bool {
 	st, err := os.Lstat(link)
 	if err != nil || !st.Mode().IsRegular() {
@@ -154,9 +164,9 @@ func apiKeyLogin(link string) bool {
 		return false
 	}
 	var v struct {
-		Key *string `json:"OPENAI_API_KEY"`
+		Mode string `json:"auth_mode"`
 	}
-	return json.Unmarshal(b, &v) == nil && v.Key != nil && *v.Key != ""
+	return json.Unmarshal(b, &v) == nil && v.Mode == "apikey"
 }
 
 // runQuiet runs name with stdin; its output is dropped (it may echo what it was given).
