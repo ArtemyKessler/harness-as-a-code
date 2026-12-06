@@ -59,7 +59,7 @@ func Sync(ctx context.Context, dir string) (SyncResult, error) {
 		return r, err
 	}
 	r.Behind, _ = strconv.Atoi(n)
-	st, err := runGit(ctx, dir, "status", "--porcelain")
+	st, err := runGit(ctx, dir, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return r, err
 	}

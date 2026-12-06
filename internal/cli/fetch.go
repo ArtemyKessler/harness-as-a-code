@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -187,12 +188,19 @@ func union(a, b map[string]string) map[string]string {
 
 // unsavedWork lists what hac down --volumes would destroy in the clone: uncommitted changes,
 // stashes and commits only reachable from a detached HEAD (none of them reach a bundle).
-func unsavedWork(ctx context.Context, d Deps, p sandboxPaths, running bool) ([]string, error) {
+// Dependency volumes (in-repo entries of volumes:) are left out: they are caches.
+func unsavedWork(ctx context.Context, d Deps, p sandboxPaths, running bool, volumes []string) ([]string, error) {
+	status := []string{"status", "--porcelain", "--", "."}
+	for _, v := range volumes {
+		if !strings.HasPrefix(v, "~/") {
+			status = append(status, ":(exclude)"+path.Clean(v))
+		}
+	}
 	checks := []struct {
 		why  string
 		args []string
 	}{
-		{"uncommitted changes in the agent's clone", []string{"status", "--porcelain"}},
+		{"uncommitted changes in the agent's clone", status},
 		{"stashed changes in the agent's clone", []string{"stash", "list"}},
 		{"commits on a detached HEAD that no branch holds", []string{"rev-list", "HEAD", "--not", "--branches"}},
 	}

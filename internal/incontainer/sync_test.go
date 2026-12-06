@@ -89,7 +89,7 @@ func TestSyncDivergedOnlyReports(t *testing.T) {
 func TestSyncDirtyOnlyReports(t *testing.T) {
 	host, clone := syncRig(t)
 	commit(t, host, "b.txt", "2\n")
-	os.WriteFile(filepath.Join(clone, "untracked.txt"), []byte("u"), 0o644)
+	os.WriteFile(filepath.Join(clone, "a.txt"), []byte("edited\n"), 0o644)
 	before := mustGit(t, clone, "rev-parse", "HEAD")
 	r, err := Sync(context.Background(), clone)
 	if err != nil || r.FastForwarded || !r.Dirty || mustGit(t, clone, "rev-parse", "HEAD") != before {
@@ -165,5 +165,21 @@ func TestSyncHookFailOpen(t *testing.T) {
 	out, errOut, code := hookOut(t, clone, "SessionStart", func(e audit.Event) error { got = append(got, e); return nil })
 	if code != 0 || out != "" || errOut == "" || len(got) != 1 || got[0].Event() != audit.CloneSync || got[0].Attributes["hac.error"] == nil {
 		t.Fatalf("%d %q %q %+v", code, out, errOut, got)
+	}
+}
+
+// Untracked files (dependency volume mount points, seeded files) do not block a fast-forward;
+// git itself refuses one that would overwrite them.
+func TestSyncIgnoresUntracked(t *testing.T) {
+	host, clone := syncRig(t)
+	want := commit(t, host, "b.txt", "2\n")
+	os.MkdirAll(filepath.Join(clone, "node_modules", "x"), 0o755)
+	os.WriteFile(filepath.Join(clone, "node_modules", "x", "i.js"), []byte("x"), 0o644)
+	r, err := Sync(context.Background(), clone)
+	if err != nil || !r.FastForwarded || r.Dirty {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if mustGit(t, clone, "rev-parse", "HEAD") != want {
+		t.Fatal("not fast-forwarded")
 	}
 }

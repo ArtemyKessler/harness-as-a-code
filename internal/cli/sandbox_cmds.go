@@ -283,7 +283,11 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 					fmt.Fprintln(stdout, "the volumes hold the agent's clone; run hac down --volumes --force to remove them anyway")
 					return exitError{1}
 				}
-				why, err := unsavedWork(c.Context(), d, p, running)
+				var vols []string
+				if r, _, _, err := resolve(*dir); err == nil {
+					vols = r.Effective.Volumes
+				}
+				why, err := unsavedWork(c.Context(), d, p, running, vols)
 				if err != nil {
 					return fmt.Errorf("check the agent's clone: %w", err)
 				}

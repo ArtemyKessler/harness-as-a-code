@@ -105,15 +105,16 @@ func TestHarnessMCPRequestChange(t *testing.T) {
 	}
 }
 
-// 14. The agent cannot write requests or the journal directly.
+// 14. The agent cannot write requests or the journal: the host's .hac is not in its clone.
 func TestAgentCannotWriteRequests(t *testing.T) {
 	requireUp(t)
-	day := time.Now().UTC().Format("2006-01-02")
-	for _, script := range []string{"touch /workspace/.hac/requests/x", "echo x >> /workspace/.hac/logs/" + day + ".jsonl"} {
-		if code, _, errOut := e.agent(script); code == 0 || !strings.Contains(errOut, "Read-only file system") {
-			t.Errorf("%s: %d %q", script, code, errOut)
-		}
+	if code, _, errOut := e.agent("mkdir -p /workspace/.hac/requests && touch /workspace/.hac/requests/x"); code != 0 {
+		t.Fatalf("agent write in its clone: %s", errOut)
 	}
+	if _, err := os.Stat(filepath.Join(e.repo, ".hac", "requests", "x")); err == nil {
+		t.Error("the agent wrote into the host's .hac/requests")
+	}
+	e.agent("rm -rf /workspace/.hac")
 }
 
 // 15. apply makes a branch and leaves the working copy alone; the agent learns the decision.

@@ -237,3 +237,14 @@ func TestDownVolumesRefusesUnsavedWork(t *testing.T) {
 		t.Fatalf("clean clone: code %d: %s %s", code, out, e)
 	}
 }
+
+// Dependency volumes go away with --volumes anyway: their content is not the agent's work.
+func TestDownVolumesIgnoresDependencyVolumes(t *testing.T) {
+	s := upped(t)
+	c := newAgentClone(t, s)
+	os.MkdirAll(filepath.Join(c.dir, "node_modules", "x"), 0o755)
+	os.WriteFile(filepath.Join(c.dir, "node_modules", "x", "i.js"), []byte("x"), 0o644)
+	if code, out, e := s.run("down", "--volumes"); code != 0 || !s.dock.called("down --volumes") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}

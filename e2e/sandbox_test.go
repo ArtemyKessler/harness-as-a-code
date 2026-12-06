@@ -34,7 +34,11 @@ import (
 	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
 )
 
-const echoToken = "e2e-secret-4f1c9a"
+const (
+	echoToken  = "e2e-secret-4f1c9a"
+	hookScript = "#!/bin/sh\nexit 0\n"
+	localConf  = "mode=dev\n"
+)
 
 type env struct {
 	root, work, home, repo, bin, project string
@@ -118,6 +122,8 @@ network: { egress: [%s], registries: [registry.npmjs.org] }
 volumes: [node_modules]
 mcp:
   echo: { command: ./harness/tools/echo-mcp, secrets: [ECHO_TOKEN], network: ["db.test:5432"], mounts: ["workspace:ro"] }
+hooks: { pre_tool: [{ match: Bash, run: ./harness/hooks/check.sh }] }
+workspace: { seed: [local.conf] }
 `, strings.Join(egress, ", "))
 
 	var dockerConfig string
@@ -151,6 +157,27 @@ mcp:
 		}
 	}
 	if err := os.WriteFile(filepath.Join(s.repo, "harness.yaml"), []byte(harness), 0o644); err != nil {
+		return s, err
+	}
+	if err := os.MkdirAll(filepath.Join(s.repo, "harness", "hooks"), 0o755); err != nil {
+		return s, err
+	}
+	if err := os.WriteFile(filepath.Join(s.repo, "harness", "hooks", "check.sh"), []byte(hookScript), 0o755); err != nil {
+		return s, err
+	}
+	// host-only, ignored files: .env must never reach the agent, local.conf is seeded once
+	for name, content := range map[string]string{".env": "SECRET=" + echoToken + "\n", "local.conf": localConf} {
+		if err := os.WriteFile(filepath.Join(s.repo, name), []byte(content), 0o644); err != nil {
+			return s, err
+		}
+	}
+	gi, err := os.OpenFile(filepath.Join(s.repo, ".gitignore"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return s, err
+	}
+	_, err = gi.WriteString(".env\nlocal.conf\n")
+	gi.Close()
+	if err != nil {
 		return s, err
 	}
 	for _, args := range [][]string{
@@ -242,7 +269,7 @@ func (s *env) teardown() {
 		_ = exec.Command("docker", "rm", "-f", s.fakenet).Run()
 	}
 	if s.project != "" {
-		s.hac("down", "--volumes")
+		s.hac("down", "--volumes", "--force")
 	}
 	_ = os.RemoveAll(s.work)
 }
@@ -430,47 +457,46 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
-// 7. The harness is read-only for the agent; commits carry the host identity; files belong to the host user.
-func TestHarnessReadOnly(t *testing.T) {
+// 7. The agent works in its own clone: commits carry the host identity, files never reach the host.
+func TestAgentWorksInClone(t *testing.T) {
 	requireUp(t)
-	for _, script := range []string{"touch /workspace/harness.yaml", "echo x >> /workspace/.git/hooks/pre-push"} {
-		if code, _, errOut := e.agent(script); code == 0 || !strings.Contains(errOut, "Read-only file system") {
-			t.Errorf("%s: %d %q", script, code, errOut)
-		}
-	}
-	if code, _, errOut := e.agent("mv /workspace/.git /workspace/.git-old"); code == 0 {
-		t.Errorf(".git could be renamed (agent could swap in its own git config): %q", errOut)
-	}
 	if code, out, errOut := e.agent("git commit -q --allow-empty -m t && git log -1 --format='%an <%ae>'"); code != 0 || strings.TrimSpace(out) != "E2E Dev <dev@e2e.test>" {
 		t.Errorf("commit: %d %q %q", code, out, errOut)
 	}
 	if code, _, errOut := e.agent("echo new > /workspace/src/new.txt"); code != 0 {
 		t.Fatalf("write src/new.txt: %s", errOut)
 	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(filepath.Join(e.repo, "src", "new.txt"), &st); err != nil || int(st.Uid) != e.uid {
-		t.Errorf("src/new.txt owner %d (err %v), want %d", st.Uid, err, e.uid)
+	if _, err := os.Stat(filepath.Join(e.repo, "src", "new.txt")); err == nil {
+		t.Error("a file written by the agent appeared in the host working copy")
+	}
+	if code, _, errOut := e.agent("rm src/new.txt && git reset -q --hard host/main"); code != 0 {
+		t.Fatalf("cleanup: %s", errOut)
 	}
 }
 
-// 8. A new harness path is drift: run refuses, up --accept-changes takes it.
+// 8. A new harness path on the host is drift: run refuses, up --accept-changes takes it.
+// (Harness edits in the agent's clone: z_clone_test.go.)
 func TestDrift(t *testing.T) {
 	requireUp(t)
 	if code, out, errOut := e.hac("drift"); code != 0 {
 		t.Fatalf("drift before the change: %d\n%s%s", code, out, errOut)
 	}
-	if code, _, errOut := e.agent("mkdir -p /workspace/sub/.claude && echo '{}' > /workspace/sub/.claude/settings.json"); code != 0 {
-		t.Fatalf("agent write: %s", errOut)
+	if err := os.MkdirAll(filepath.Join(e.repo, "sub", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if code, out, _ := e.hac("drift"); code != 1 || !strings.Contains(out, "sub/.claude/settings.json") {
+	if err := os.WriteFile(filepath.Join(e.repo, "sub", ".claude", "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if e.cred != nil {
+		os.Chown(filepath.Join(e.repo, "sub"), int(e.cred.Uid), int(e.cred.Gid))
+		os.Chown(filepath.Join(e.repo, "sub", ".claude"), int(e.cred.Uid), int(e.cred.Gid))
+		os.Chown(filepath.Join(e.repo, "sub", ".claude", "settings.json"), int(e.cred.Uid), int(e.cred.Gid))
+	}
+	if code, out, _ := e.hac("drift"); code != 1 || !strings.Contains(out, "protected sub/.claude/settings.json") {
 		t.Errorf("drift: %d %q", code, out)
 	}
 	if code, out, errOut := e.hac("run", "claude-code", "--", "--version"); code != 1 {
 		t.Errorf("run on drift: %d %q %q", code, out, errOut)
-	}
-	// sessions that bypass hac run (ssh, IDE terminal) are stopped by the in-sandbox wrapper
-	if code, out, errOut := e.hac("exec", "--", "claude", "--version"); code == 0 || !strings.Contains(errOut, "not reviewed") {
-		t.Errorf("wrapper started the agent on unreviewed harness: %d %q %q", code, out, errOut)
 	}
 	if code, out, errOut := e.hac(e.upArgs("--accept-changes")...); code != 0 {
 		t.Fatalf("up --accept-changes: %d\n%s%s", code, out, errOut)
@@ -520,10 +546,10 @@ func TestSSH(t *testing.T) {
 	}
 }
 
-// 11. Q7: write speed on the dependency volume against the bind mount (logged, not asserted).
+// 11. Q7: write speed on the dependency volume against the clone volume (logged, not asserted).
 func TestVolumePerf(t *testing.T) {
 	requireUp(t)
-	for _, dir := range []string{"/workspace/node_modules/perf", "/workspace/tmp-bind"} {
+	for _, dir := range []string{"/workspace/node_modules/perf", "/workspace/tmp-clone"} {
 		script := fmt.Sprintf("set -e; mkdir -p %[1]s; s=$(date +%%s%%N); for i in $(seq 5000); do head -c 1024 /dev/zero > %[1]s/f$i; done; e=$(date +%%s%%N); rm -rf %[1]s; echo $(( (e - s) / 1000000 ))", dir)
 		code, out, errOut := e.agent(script)
 		if code != 0 {
