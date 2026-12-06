@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -62,6 +64,9 @@ type Deps struct {
 	GitIdentity func(dir string) (name, email string)
 	Stdin       io.Reader
 	TTY         bool // stdin is a terminal
+	// HostCmd runs a host command and returns its stdout (keychain secret sources).
+	HostCmd func(ctx context.Context, name string, args ...string) ([]byte, error)
+	GOOS    string
 }
 
 // Run executes hac with real resolvers and returns the process exit code.
@@ -86,6 +91,10 @@ func DefaultDeps() Deps {
 		Docker: docker.Exec(), Home: home, CacheHome: cacheHome, GitCache: filepath.Join(userCache, "hac", "git"),
 		UID: os.Getuid(), GID: os.Getgid(), Rand: rand.Reader, Now: time.Now, Getenv: os.Getenv,
 		GitIdentity: hostGitIdentity, Stdin: os.Stdin, TTY: st != nil && st.Mode()&os.ModeCharDevice != 0,
+		HostCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).Output()
+		},
+		GOOS: runtime.GOOS,
 	}
 }
 
@@ -252,8 +261,13 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addRequests(root, &dir, d, stdout, stderr)
 	addLogs(root, &dir, d, stdout, stderr)
 
+	authCmd := &cobra.Command{Use: "auth", Short: "Agent sign-in in the sandbox"}
+	root.AddCommand(authCmd)
+
 	addInContainer(root, stdout, stderr)
 	addInContainerUnix(root, stdout, stderr)
+	addAuthInContainer(authCmd, stdout)
+	addAuthCommands(root, authCmd, &dir, d, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError

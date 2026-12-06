@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"slices"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
@@ -37,6 +38,10 @@ type settings struct {
 	Hooks       map[string][]hookGroup `json:"hooks,omitempty"`
 	Env         map[string]string      `json:"env"`
 	Model       string                 `json:"model,omitempty"`
+	// sign-in (agent login design §5.3)
+	ForceLoginMethod  string `json:"forceLoginMethod,omitempty"`
+	ForceLoginOrgUUID string `json:"forceLoginOrgUUID,omitempty"`
+	APIKeyHelper      string `json:"apiKeyHelper,omitempty"`
 	// Project and user settings cannot add permission rules or hooks (spec Q9).
 	AllowManagedPermissionRulesOnly bool `json:"allowManagedPermissionRulesOnly"`
 	AllowManagedHooksOnly           bool `json:"allowManagedHooksOnly"`
@@ -70,6 +75,13 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		AllowManagedPermissionRulesOnly: true,
 		AllowManagedHooksOnly:           true,
 	}
+	switch auth.Effective(e)[Agent].Method {
+	case auth.APIKey:
+		s.ForceLoginMethod, s.APIKeyHelper = "console", render.AuthKeyCmd
+	default:
+		s.ForceLoginMethod = "claudeai"
+	}
+	s.ForceLoginOrgUUID = e.AuthPolicy[Agent].Org
 	audit := []hookCmd{{Type: "command", Command: render.AuditCmd}}
 	sync := []hookCmd{{Type: "command", Command: render.SyncCmd}}
 	s.Hooks = map[string][]hookGroup{

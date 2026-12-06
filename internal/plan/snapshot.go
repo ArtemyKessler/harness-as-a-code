@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
@@ -32,6 +33,7 @@ type Snapshot struct {
 	Files      map[string]string   `json:"files"`   // "<agent>:<path>" → sha256 hex
 	Warnings   []render.Warning    `json:"warnings"`
 	Pins       map[string]string   `json:"pins"` // from harness.lock: "agent:<a>", "image:<key>", "skill:<entry>"
+	Auth       map[string]string   `json:"auth"` // agent → "subscription profile=<p>" | "<method> secret=<NAME> (<source kind>)"
 }
 
 type ContextItem struct {
@@ -59,6 +61,7 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 		MCPMounts:  map[string][]string{},
 		Files:      map[string]string{},
 		Warnings:   warns,
+		Auth:       map[string]string{},
 	}
 	local := func(originKey, changeKey string) {
 		if r.Origin[originKey] == spec.LayerLocal {
@@ -83,6 +86,19 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 	}
 	if len(e.Network.Egress) > 0 {
 		s.Egress["agent"] = sorted(e.Network.Egress)
+	}
+	for a, c := range auth.Effective(e) {
+		v := c.Method + " profile=" + c.Profile
+		if auth.KeyFile(c.Method) != "" {
+			v = c.Method + " secret=" + c.Secret + " (" + sourceKind(e.Secrets[c.Secret]) + ")"
+		}
+		s.Auth[a] = v
+		local("auth."+a, "auth:"+a)
+		who := "auth:" + a
+		s.Egress[who] = auth.Hosts(a, c.Method)
+		for _, h := range s.Egress[who] {
+			local("auth."+a, "egress:"+who+":"+h)
+		}
 	}
 	for name, m := range e.MCP {
 		v := m.Image
@@ -232,5 +248,21 @@ func flatten(s Snapshot) map[string]string {
 	for k, v := range s.Pins {
 		m["pin:"+k] = v
 	}
+	for k, v := range s.Auth {
+		m["auth:"+k] = v
+	}
 	return m
+}
+
+// sourceKind names where a secret comes from, never its value.
+func sourceKind(s spec.SecretSource) string {
+	switch {
+	case s.Env != "":
+		return "env"
+	case s.File != "":
+		return "file"
+	case s.Keychain != nil:
+		return "keychain"
+	}
+	return "missing"
 }

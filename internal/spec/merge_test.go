@@ -182,3 +182,25 @@ func TestMergeLocalRepeatsTeamRemoteSkill(t *testing.T) {
 		t.Fatalf("violations = %v", vs)
 	}
 }
+
+func TestAuthLayers(t *testing.T) {
+	tr, lr := load(t, teamYAML+"auth: { codex: { method: subscription } }\n",
+		"version: 1\nauth_policy: { codex: { methods: [subscription] } }\n")
+	_, vs := Merge(tr, lr)
+	got := strings.Join(rules(vs), ",")
+	if !strings.Contains(got, "team.field") || !strings.Contains(got, "local.field") {
+		t.Fatalf("violations = %v", vs)
+	}
+	tr, lr = load(t, teamYAML+"auth_policy: { codex: { methods: [subscription, api_key], workspace: ws } }\n",
+		"version: 1\nauth: { codex: { method: api_key, secret: K } }\nsecrets: { K: { keychain: { service: openai } } }\n")
+	r, vs := Merge(tr, lr)
+	if len(vs) != 0 {
+		t.Fatal(vs)
+	}
+	if r.Effective.Auth["codex"].Secret != "K" || r.Effective.AuthPolicy["codex"].Workspace != "ws" || r.Origin["auth.codex"] != LayerLocal {
+		t.Fatalf("effective = %+v %v", r.Effective.Auth, r.Origin)
+	}
+	if r.Effective.Secrets["K"].Keychain == nil || r.Effective.Secrets["K"].Keychain.Service != "openai" {
+		t.Fatal("keychain source not loaded")
+	}
+}

@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 )
@@ -78,7 +80,17 @@ func AgentDockerfile(in AgentImage) []byte {
 	w("      [ \"$old\" = agent ] || usermod -l agent -d /home/agent -m \"$old\"; usermod -g %[2]d -s /bin/bash agent; \\\n", in.UID, in.GID)
 	w("    else useradd -m -d /home/agent -u %[1]d -g %[2]d -s /bin/bash agent; fi; \\\n", in.UID, in.GID)
 	w("    usermod -p '*' agent; \\\n")
-	w("    mkdir -p /home/agent/.claude /home/agent/.codex /workspace /etc/hac /var/lib/hac-ssh; chown -R %[1]d:%[2]d /home/agent; chown %[1]d:%[2]d /workspace\n", in.UID, in.GID)
+	w("    mkdir -p /home/agent/.claude /home/agent/.codex /workspace /etc/hac /var/lib/hac-ssh; chown -R %[1]d:%[2]d /home/agent; chown %[1]d:%[2]d /workspace; \\\n", in.UID, in.GID)
+	// login volumes are populated from these directories on first mount, so a new volume is
+	// owned by the host user; the credentials files are symlinks into them (agent login design §5.1)
+	var authDirs, links []string
+	for _, a := range []string{"claude-code", "codex"} {
+		authDirs = append(authDirs, path.Join(auth.VolumeDir, a))
+		link, target := auth.CredFile(a)
+		links = append(links, fmt.Sprintf("ln -s %s %s", target, link))
+	}
+	w("    mkdir -p %[3]s; chown %[1]d:%[2]d %[3]s; %[4]s; chown -h %[1]d:%[2]d %[5]s\n", in.UID, in.GID,
+		strings.Join(authDirs, " "), strings.Join(links, "; "), strings.Join(credLinks(), " "))
 	w("RUN printf '%s' > /etc/ssh/sshd_config.d/hac.conf\n", strings.ReplaceAll(sshdConfig, "\n", `\n`))
 	w("ENV HAC_SANDBOX=1\nWORKDIR %s\n", render.Workspace)
 	w("ENTRYPOINT [\"/usr/local/lib/hac/hac\",\"sandbox-init\"]\n")
@@ -120,4 +132,13 @@ func Devcontainer(project string) []byte {
 func ImageTag(prefix string, dockerfile []byte) string {
 	sum := sha256.Sum256(dockerfile)
 	return prefix + ":" + hex.EncodeToString(sum[:])[:12]
+}
+
+func credLinks() []string {
+	var out []string
+	for _, a := range []string{"claude-code", "codex"} {
+		link, _ := auth.CredFile(a)
+		out = append(out, link)
+	}
+	return out
 }

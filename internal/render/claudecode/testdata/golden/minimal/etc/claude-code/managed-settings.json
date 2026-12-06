@@ -97,6 +97,7 @@
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "HAC_SANDBOX": "1"
   },
+  "forceLoginMethod": "claudeai",
   "allowManagedPermissionRulesOnly": true,
   "allowManagedHooksOnly": true
 }

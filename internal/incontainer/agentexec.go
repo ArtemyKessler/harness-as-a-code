@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 )
 
 // AgentBins maps agent keys to their CLI binary names.
@@ -50,6 +51,15 @@ func AgentExec(lockPath, realDir, agent string, args []string, post func(audit.E
 	}
 	session := hex.EncodeToString(sid[:])
 	env := append(os.Environ(), "HAC_SANDBOX=1", "HAC_AGENT="+agent, "HAC_SESSION="+session)
+	choice, managed := auth.ParseEnv(os.Getenv(auth.Env))[agent]
+	if managed {
+		extra, err := PrepareAuth(agent, choice, DefaultAuthPaths, runQuiet)
+		if err != nil {
+			unix.Close(fd)
+			return err
+		}
+		env = append(env, extra...)
+	}
 	if post != nil {
 		entry := "exec"
 		switch {
@@ -60,7 +70,7 @@ func AgentExec(lockPath, realDir, agent string, args []string, post func(audit.E
 		}
 		e := event(audit.SessionStart, "agent session started", map[string]any{
 			"hac.agent": agent, "hac.agent_version": agentVersion(os.Getenv("HAC_AGENTS"), agent), "hac.session": session,
-			"hac.lock_hash": os.Getenv("HAC_LOCK_HASH"), "hac.local_hash": os.Getenv("HAC_LOCAL_HASH"), "hac.entry": entry})
+			"hac.lock_hash": os.Getenv("HAC_LOCK_HASH"), "hac.local_hash": os.Getenv("HAC_LOCAL_HASH"), "hac.entry": entry, "hac.auth_method": choice.Method})
 		if err := post(e); err != nil {
 			fmt.Fprintln(os.Stderr, "hac: audit unavailable:", err)
 		}

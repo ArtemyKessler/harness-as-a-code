@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
@@ -262,6 +263,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		HostFiles: hookHostFiles(e.Hooks), Git: gl, Volumes: e.Volumes, Agents: agentNames,
 		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
 		LockHash: sha(pr.lockBytes), LocalHash: localHash(p.root), AgentVersions: agentVersions,
+		Auth: auth.Effective(e),
 	})
 	if err != nil {
 		return nil, err
@@ -567,7 +569,10 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 			return step("pki", err)
 		}
 	}
-	if err := writeSecrets(p, d, e, stdout); err != nil {
+	if err := writeSecrets(ctx, p, d, e, stdout); err != nil {
+		return err
+	}
+	if err := writeAuth(ctx, p, d, e, stdout); err != nil {
 		return err
 	}
 	pub, err := ensureSSHKey(p)
@@ -602,8 +607,14 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "build")...); err != nil {
 		return step("build", err)
 	}
+	if err := ensureAuthVolumes(ctx, dk, e); err != nil {
+		return step("auth volumes", err)
+	}
 	if err := cloneInit(ctx, dk, pr, d, stdout, stderr); err != nil {
 		return step("clone", err)
+	}
+	if agentRunning(ctx, d, p) {
+		repairCredLinks(ctx, d, p, e) // recreating the container would drop a login saved by rename
 	}
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans", "--force-recreate")...); err != nil {
 		return step("start", err)
@@ -634,6 +645,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	fmt.Fprintf(stdout, "sandbox %s is up\n  lock     %s\n  ssh      ssh %s\n  personal %d local: item(s)\n", p.project, st.LockHash, p.project, local)
 	remindPending(p.root, stdout)
 	autoFetch(ctx, p.root, d, stdout, stderr)
+	authOrgWarnings(ctx, d, p, e, stderr)
 	if pr.localBuild {
 		fmt.Fprintln(stdout, "  runtime  local-build (not the CI image)")
 	}
@@ -706,51 +718,6 @@ func ensurePKI(p sandboxPaths, d Deps, hosts []string) error {
 		}
 		if err := os.Chmod(full, mode); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-// writeSecrets materializes each MCP's declared secrets from its personal-layer source.
-func writeSecrets(p sandboxPaths, d Deps, e spec.Harness, stdout io.Writer) error {
-	root := filepath.Join(p.state, "secrets")
-	if err := os.RemoveAll(root); err != nil {
-		return step("secrets", err)
-	}
-	for _, name := range sortedKeys(e.MCP) {
-		for _, sec := range e.MCP[name].Secrets {
-			src, ok := e.Secrets[sec]
-			if !ok || (src.Env == "" && src.File == "") {
-				return violation(stdout, "secrets.missing", "mcp."+name+".secrets",
-					fmt.Sprintf("mcp %s: secret %s has no source in harness.local.yaml", name, sec))
-			}
-			var val string
-			if src.Env != "" {
-				val = d.Getenv(src.Env)
-			} else {
-				f := src.File
-				if rest, ok := strings.CutPrefix(f, "~/"); ok {
-					f = filepath.Join(d.Home, rest)
-				}
-				b, err := os.ReadFile(f)
-				if err != nil {
-					return step("secrets", fmt.Errorf("mcp %s: secret %s: %w", name, sec, err))
-				}
-				val = strings.TrimRight(string(b), "\n")
-			}
-			if val == "" {
-				return violation(stdout, "secrets.missing", "mcp."+name+".secrets", fmt.Sprintf("mcp %s: secret %s is empty", name, sec))
-			}
-			dir := filepath.Join(root, name)
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return step("secrets", err)
-			}
-			if err := os.Chmod(dir, 0o700); err != nil {
-				return step("secrets", err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, sec), []byte(val), 0o600); err != nil {
-				return step("secrets", err)
-			}
 		}
 	}
 	return nil

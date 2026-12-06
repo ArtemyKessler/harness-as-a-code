@@ -8,6 +8,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
@@ -25,12 +26,16 @@ type mcpServer struct {
 }
 
 type config struct {
-	Model          string               `toml:"model,omitempty"`
-	ApprovalPolicy string               `toml:"approval_policy"`
-	SandboxMode    string               `toml:"sandbox_mode"`
-	Features       map[string]bool      `toml:"features"`
-	ShellEnv       shellEnv             `toml:"shell_environment_policy"`
-	MCPServers     map[string]mcpServer `toml:"mcp_servers,omitempty"`
+	Model          string          `toml:"model,omitempty"`
+	ApprovalPolicy string          `toml:"approval_policy"`
+	SandboxMode    string          `toml:"sandbox_mode"`
+	Features       map[string]bool `toml:"features"`
+	ShellEnv       shellEnv        `toml:"shell_environment_policy"`
+	// sign-in (agent login design §5.3); scalars before the tables
+	ForcedLoginMethod        string               `toml:"forced_login_method"`
+	ForcedChatGPTWorkspaceID string               `toml:"forced_chatgpt_workspace_id,omitempty"`
+	CLIAuthCredentialsStore  string               `toml:"cli_auth_credentials_store"`
+	MCPServers               map[string]mcpServer `toml:"mcp_servers,omitempty"`
 }
 
 type shellEnv struct {
@@ -94,6 +99,13 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		SandboxMode:    "danger-full-access", // the container is the boundary (Q10)
 		Features:       map[string]bool{"memories": false},
 		ShellEnv:       shellEnv{Set: map[string]string{"HAC_SANDBOX": "1"}},
+
+		ForcedLoginMethod:        "chatgpt",
+		ForcedChatGPTWorkspaceID: e.AuthPolicy[Agent].Workspace,
+		CLIAuthCredentialsStore:  "file",
+	}
+	if auth.Effective(e)[Agent].Method == auth.APIKey {
+		cfg.ForcedLoginMethod = "api"
 	}
 	if e.Autonomy == "prompt" {
 		cfg.ApprovalPolicy, cfg.SandboxMode = "on-request", "workspace-write"
