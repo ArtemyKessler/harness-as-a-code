@@ -9,6 +9,7 @@ import (
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/rendertest"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
 func snap(t *testing.T, c string) Snapshot {
@@ -110,5 +111,26 @@ func TestPinsFromLock(t *testing.T) {
 	s := Build(r, nil, nil, fsys, l)
 	if c := find(Diff(Snapshot{}, s), "added", "pin:agent:codex"); c == nil || c.New != "@openai/codex@0.9.1" {
 		t.Fatalf("pin change = %+v", c)
+	}
+}
+
+func TestSnapshotAuth(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "render", "testdata", "in", "minimal"))
+	r.Effective.Auth = map[string]spec.AuthChoice{"codex": {Method: "api_key", Secret: "OPENAI_KEY"}}
+	r.Effective.Secrets = map[string]spec.SecretSource{"OPENAI_KEY": {Keychain: &spec.Keychain{Service: "openai", Account: "work"}}}
+	r.Origin["auth.codex"] = spec.LayerLocal
+	s := Build(r, map[string]render.FileSet{}, nil, fsys, nil)
+	if s.Auth["codex"] != "api_key secret=OPENAI_KEY (keychain)" || s.Auth["claude-code"] != "subscription profile=default" {
+		t.Fatalf("auth = %v", s.Auth)
+	}
+	if strings.Join(s.Egress["auth:codex"], ",") != "api.openai.com" || len(s.Egress["auth:claude-code"]) != 3 {
+		t.Fatalf("egress = %v", s.Egress)
+	}
+	local := strings.Join(s.Local, ",")
+	if !strings.Contains(local, "auth:codex") || !strings.Contains(local, "egress:auth:codex:api.openai.com") || strings.Contains(local, "auth:claude-code") {
+		t.Fatalf("local = %v", s.Local)
+	}
+	if find(Diff(Snapshot{}, s), "added", "auth:codex") == nil {
+		t.Fatal("auth not in diff")
 	}
 }

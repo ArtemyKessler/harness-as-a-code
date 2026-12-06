@@ -112,6 +112,7 @@
     "HAC_SANDBOX": "1"
   },
   "model": "claude-opus-5-5",
+  "forceLoginMethod": "claudeai",
   "allowManagedPermissionRulesOnly": true,
   "allowManagedHooksOnly": true
 }

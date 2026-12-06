@@ -40,6 +40,8 @@ const (
 	HarnessMCP = "harness"
 	ProtectCmd = "/usr/local/lib/hac/protect-paths"
 	AuditCmd   = "/usr/local/lib/hac/audit-hook"
+	// AuthKeyCmd prints the Claude Code API key from the agent-only key files (apiKeyHelper).
+	AuthKeyCmd = "/usr/local/lib/hac/hac auth key claude-code"
 	SyncCmd    = "/usr/local/lib/hac/sync-hook"
 )
 
