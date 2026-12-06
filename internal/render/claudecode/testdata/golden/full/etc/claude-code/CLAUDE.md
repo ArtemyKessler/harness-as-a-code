@@ -2,6 +2,8 @@
 
 Harness changes go through a human. If you need a change to the harness (permissions, network access, MCP servers, skills, instructions, hooks, harness.yaml, harness/, .claude/, .codex/, AGENTS.md, CLAUDE.md), do not try to work around the restriction. Call the request_change tool of the harness MCP server and fill in every field: what to change, why, which alternatives you tried, the checklist and the layer. After filing, continue with work that does not depend on the change, and check the decision with request_status.
 
+The repository in /workspace is your own clone. The human's commits arrive from the read-only remote `host`: hooks fetch it and tell you when there is something new; integrate it with git rebase or git merge when it fits your task. You cannot and must not push; your commits reach the human through hac fetch.
+
 <!-- source: AGENTS.md (team) -->
 # Project agents
 Use npm.

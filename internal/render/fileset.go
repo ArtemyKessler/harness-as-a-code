@@ -40,14 +40,25 @@ const (
 	HarnessMCP = "harness"
 	ProtectCmd = "/usr/local/lib/hac/protect-paths"
 	AuditCmd   = "/usr/local/lib/hac/audit-hook"
+	SyncCmd    = "/usr/local/lib/hac/sync-hook"
 )
+
+// HostRepo holds read-only copies of host files the sandbox runs on trust (hook scripts,
+// command MCPs): the agent's clone is the agent's, so they never run from /workspace.
+const HostRepo = "/etc/hac/repo"
+
+// HostRepoPath maps a repository-relative path to its trusted host copy in the sandbox.
+func HostRepoPath(rel string) string { return path.Join(HostRepo, rel) }
 
 // HarnessRule opens every agent's instructions (spec §9.1).
 const HarnessRule = "Harness changes go through a human. If you need a change to the harness (permissions, network access, " +
 	"MCP servers, skills, instructions, hooks, harness.yaml, harness/, .claude/, .codex/, AGENTS.md, CLAUDE.md), " +
 	"do not try to work around the restriction. Call the request_change tool of the harness MCP server and fill in every " +
 	"field: what to change, why, which alternatives you tried, the checklist and the layer. After filing, continue with " +
-	"work that does not depend on the change, and check the decision with request_status."
+	"work that does not depend on the change, and check the decision with request_status.\n\n" +
+	"The repository in /workspace is your own clone. The human's commits arrive from the read-only remote `host`: " +
+	"hooks fetch it and tell you when there is something new; integrate it with git rebase or git merge when it fits " +
+	"your task. You cannot and must not push; your commits reach the human through hac fetch."
 
 // WorkspacePath maps a repository-relative path to its path in the agent container.
 func WorkspacePath(rel string) string { return path.Join(Workspace, rel) }

@@ -15,7 +15,7 @@ runtime-image:
 	mkdir -p build/out
 	GOOS=linux GOARCH=$$(docker version -f '{{.Server.Arch}}') CGO_ENABLED=0 \
 		go build -ldflags "-X $(PKG).Version=$(VERSION)" -o build/out/hac ./cmd/hac
-	cp build/protect-paths build/audit-hook build/out/
+	cp build/protect-paths build/audit-hook build/sync-hook build/out/
 	docker build -q -f build/runtime.Dockerfile -t hac-runtime:dev build/out
 
 e2e: runtime-image build

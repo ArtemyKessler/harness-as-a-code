@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/workspace/harness/hooks/block-dangerous.sh"
+            "command": "/etc/hac/repo/harness/hooks/block-dangerous.sh"
           }
         ]
       }
@@ -80,6 +80,28 @@
           {
             "type": "command",
             "command": "/usr/local/lib/hac/audit-hook"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/sync-hook"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/lib/hac/sync-hook"
           }
         ]
       }
