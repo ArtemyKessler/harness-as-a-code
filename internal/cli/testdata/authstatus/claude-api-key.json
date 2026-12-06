@@ -1,0 +1,11 @@
+{
+  "loggedIn": true,
+  "authMethod": "api_key",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/home/agent/.claude/projects",
+  "configDirectory": "/home/agent/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "apiKeySource": "/usr/local/lib/hac/hac auth key claude-code"
+}

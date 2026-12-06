@@ -642,6 +642,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	fmt.Fprintf(stdout, "sandbox %s is up\n  lock     %s\n  ssh      ssh %s\n  personal %d local: item(s)\n", p.project, st.LockHash, p.project, local)
 	remindPending(p.root, stdout)
 	autoFetch(ctx, p.root, d, stdout, stderr)
+	authOrgWarnings(ctx, d, p, e, stderr)
 	if pr.localBuild {
 		fmt.Fprintln(stdout, "  runtime  local-build (not the CI image)")
 	}

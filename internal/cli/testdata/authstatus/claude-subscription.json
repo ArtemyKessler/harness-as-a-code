@@ -1,0 +1,8 @@
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "loginExpiresAt": "2027-01-05T10:00:00.000Z",
+  "orgId": "3f1c0000-0000-4000-8000-000000000001",
+  "orgName": "Acme"
+}
