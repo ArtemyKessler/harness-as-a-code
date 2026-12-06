@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
 )
 
 // agentClone is the agent's clone of the sbx repository; the fake docker answers
@@ -24,20 +27,20 @@ func newAgentClone(t *testing.T, s *sbx) *agentClone {
 		t.Fatalf("%v %s", err, out)
 	}
 	s.dock.runIO = func(cmd string, st docker.IO) (bool, error) {
-		i := strings.Index(cmd, " git -C /workspace ")
+		i := strings.Index(cmd, " -C /workspace ")
 		if i < 0 {
 			return false, nil
 		}
-		g := exec.Command("git", append([]string{"-C", c.dir}, strings.Fields(cmd[i+len(" git -C /workspace "):])...)...)
+		g := exec.Command("git", append([]string{"-C", c.dir}, strings.Fields(cmd[i+len(" -C /workspace "):])...)...)
 		g.Stdout, g.Stderr = st.Stdout, st.Stderr
 		return true, g.Run()
 	}
 	s.dock.out = func(cmd string) ([]byte, bool, error) {
-		i := strings.Index(cmd, " git -C /workspace ")
+		i := strings.Index(cmd, " -C /workspace ")
 		if i < 0 {
 			return nil, false, nil
 		}
-		out, err := exec.Command("git", append([]string{"-C", c.dir}, strings.Fields(cmd[i+len(" git -C /workspace "):])...)...).Output()
+		out, err := exec.Command("git", append([]string{"-C", c.dir}, strings.Fields(cmd[i+len(" -C /workspace "):])...)...).Output()
 		return out, true, err
 	}
 	return c
@@ -87,6 +90,11 @@ func TestFetchCreatesAgentRefs(t *testing.T) {
 	if !strings.Contains(out, "agent/feature: new branch") {
 		t.Fatalf("summary: %s", out)
 	}
+	// the agent's commits are recorded for the clone check; the shared base is not
+	rec, _ := os.ReadFile(filepath.Join(s.dir, ".git", incontainer.AgentCommitsFile))
+	if !strings.Contains(string(rec), feat) || strings.Contains(string(rec), strings.TrimSpace(headBefore)) {
+		t.Fatalf("agent commits record: %q", rec)
+	}
 	logb, _ := os.ReadFile(filepath.Join(s.dir, ".hac", "logs", "host.jsonl"))
 	if !strings.Contains(string(logb), `"agent.fetch"`) {
 		t.Fatalf("no agent.fetch event: %s", logb)
@@ -128,7 +136,12 @@ func TestFetchWorktreeNamespace(t *testing.T) {
 	if code, out, e := s.run("fetch"); code != 0 {
 		t.Fatalf("code %d: %s %s", code, out, e)
 	}
-	if r := refs(t, wt, "refs/remotes/agent-wt-a/"); !strings.Contains(r, "refs/remotes/agent-wt-a/only-wt ") {
+	gl, _ := sandbox.ReadGitLayout(os.DirFS("/"), filepath.ToSlash(wt))
+	ns := agentRefNamespace(gl, wt)
+	if !strings.HasPrefix(ns, "agent-wt-a-") {
+		t.Fatalf("namespace %q", ns)
+	}
+	if r := refs(t, wt, "refs/remotes/"+ns+"/"); !strings.Contains(r, "refs/remotes/"+ns+"/only-wt ") {
 		t.Fatalf("worktree refs: %s", r)
 	}
 	if refs(t, wt, "refs/remotes/agent/") != mainRefs {
@@ -149,7 +162,8 @@ func TestFetchEmpty(t *testing.T) {
 
 func TestFetchBundleTooLarge(t *testing.T) {
 	s := upped(t)
-	newAgentClone(t, s)
+	c := newAgentClone(t, s)
+	c.commit("big.txt")
 	old := maxBundleBytes
 	maxBundleBytes = 64
 	defer func() { maxBundleBytes = old }()
@@ -164,7 +178,8 @@ func TestFetchBundleTooLarge(t *testing.T) {
 
 func TestFetchRejectsCorruptBundle(t *testing.T) {
 	s := upped(t)
-	newAgentClone(t, s)
+	c := newAgentClone(t, s)
+	c.commit("x.txt")
 	s.dock.runIO = func(cmd string, st docker.IO) (bool, error) {
 		if !strings.Contains(cmd, " bundle create ") {
 			return false, nil
@@ -246,5 +261,106 @@ func TestDownVolumesIgnoresDependencyVolumes(t *testing.T) {
 	os.WriteFile(filepath.Join(c.dir, "node_modules", "x", "i.js"), []byte("x"), 0o644)
 	if code, out, e := s.run("down", "--volumes"); code != 0 || !s.dock.called("down --volumes") {
 		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+// Final review I1: objects in the bundle are fsck'd before any ref moves.
+func TestFetchRejectsMalformedObject(t *testing.T) {
+	s := upped(t)
+	c := newAgentClone(t, s)
+	tree := c.git("write-tree")
+	body := fmt.Sprintf("tree %s\nparent %s\nauthor a <a@x> 1 +0000\ncommitter broken 1 +0000\n\nbad\n", tree, c.git("rev-parse", "HEAD"))
+	g := exec.Command("git", "-C", c.dir, "hash-object", "-t", "commit", "-w", "--stdin", "--literally")
+	g.Stdin = strings.NewReader(body)
+	sha, err := g.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.git("update-ref", "refs/heads/bad", strings.TrimSpace(string(sha)))
+	code, out, e := s.run("fetch")
+	if code != 1 || !strings.Contains(out+e, "missingEmail") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if refs(t, s.dir, "refs/remotes/agent/") != "" {
+		t.Fatal("refs written from a bundle that fails fsck")
+	}
+}
+
+// Final review I2: only branches come from the bundle; a tag in it is refused, never imported.
+func TestFetchRefusesBundleTags(t *testing.T) {
+	s := upped(t)
+	c := newAgentClone(t, s)
+	c.commit("x.txt")
+	c.git("tag", "evil")
+	s.dock.runIO = func(cmd string, st docker.IO) (bool, error) {
+		if !strings.Contains(cmd, " bundle create ") {
+			return false, nil
+		}
+		g := exec.Command("git", "-C", c.dir, "bundle", "create", "-", "--branches", "--tags")
+		g.Stdout = st.Stdout
+		return true, g.Run()
+	}
+	if code, out, e := s.run("fetch"); code != 1 || !strings.Contains(out+e, "refs/tags/evil") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if strings.TrimSpace(gitOut(t, s.dir, "tag", "-l")) != "" || refs(t, s.dir, "refs/remotes/agent/") != "" {
+		t.Fatal("bundle with a tag changed host refs")
+	}
+}
+
+// Final review I7: the bundle holds only what the host lacks; branches at host commits need none.
+func TestFetchIncremental(t *testing.T) {
+	s := upped(t)
+	c := newAgentClone(t, s)
+	c.git("branch", "same")
+	if code, out, e := s.run("fetch"); code != 0 || !strings.Contains(out, "agent/same: new branch") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if s.dock.called(" bundle create ") {
+		t.Fatal("a bundle was made although the host has every commit")
+	}
+	c.commit("n.txt")
+	if code, out, e := s.run("fetch"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if !s.dock.called(" bundle create - --branches --not --remotes=host") {
+		t.Fatalf("not incremental: %v", s.dock.calls)
+	}
+}
+
+// Final review I5: worktrees with the same directory name in different places do not share refs.
+func TestAgentRefNamespaceDistinct(t *testing.T) {
+	wt := sandbox.GitLayout{Worktree: true}
+	seen := map[string]string{}
+	for _, root := range []string{"/a/feat", "/b/feat", "/a/Feat", "/a/a.b", "/a/a_b", "/a/фича", "/a/задача"} {
+		ns := agentRefNamespace(wt, root)
+		if other, ok := seen[ns]; ok {
+			t.Fatalf("%s and %s share %s", root, other, ns)
+		}
+		seen[ns] = root
+	}
+	if agentRefNamespace(sandbox.GitLayout{}, "/a/feat") != "agent" {
+		t.Fatal("main working copy")
+	}
+}
+
+// Final review I8: down --volumes stops the agent before it fetches and checks.
+func TestDownVolumesStopsAgentFirst(t *testing.T) {
+	s := upped(t)
+	newAgentClone(t, s)
+	if code, out, e := s.run("down", "--volumes"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	stop, first := -1, -1
+	for i, c := range s.dock.calls {
+		if strings.HasSuffix(c, " stop agent") && stop < 0 {
+			stop = i
+		}
+		if strings.Contains(c, " -C /workspace ") && first < 0 {
+			first = i
+		}
+	}
+	if stop < 0 || first < stop {
+		t.Fatalf("agent not stopped first: %v", s.dock.calls)
 	}
 }

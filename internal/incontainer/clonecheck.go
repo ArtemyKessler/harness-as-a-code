@@ -37,7 +37,7 @@ func matchAny(pats []string, p string) bool {
 // refs that hac fetch writes (agent clone design §4.4). Nothing is cached: the agent can
 // rewrite anything in its container.
 func CheckClone(ctx context.Context, ws, hostRepo string, skip []string) ([]string, error) {
-	var files []string
+	var files, out []string
 	err := filepath.WalkDir(ws, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -53,19 +53,27 @@ func CheckClone(ctx context.Context, ws, hostRepo string, skip []string) ([]stri
 			}
 			return nil
 		}
+		if d.Type()&fs.ModeSymlink != 0 && escapesDir(ws, p) {
+			// WalkDir does not follow it; the agent reads harness files through it anyway
+			out = append(out, rel)
+			return nil
+		}
 		if matchAny(render.ProtectedPaths, rel) && !matchAny(generatedPaths, rel) {
 			files = append(files, rel)
 		}
 		return nil
 	})
-	if err != nil || len(files) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if len(files) == 0 {
+		slices.Sort(out)
+		return out, nil
 	}
 	accepted, err := acceptedBlobs(ctx, hostRepo)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
 	for _, f := range files {
 		sha, err := blobOf(ctx, ws, f)
 		if err != nil {
@@ -77,6 +85,24 @@ func CheckClone(ctx context.Context, ws, hostRepo string, skip []string) ([]stri
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// escapesDir: p is a symlink to a directory outside ws (or one that cannot be resolved).
+func escapesDir(ws, p string) bool {
+	st, err := os.Stat(p)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return true
+	}
+	root, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		return true
+	}
+	r, err := filepath.Rel(root, real)
+	return err != nil || !filepath.IsLocal(r)
 }
 
 // blobOf hashes a working-tree file as git would store it (a symlink is its target text).
@@ -104,29 +130,31 @@ func blobOf(ctx context.Context, ws, rel string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// acceptedBlobs collects every blob that a harness path ever had in the human's history:
-// all refs except refs/remotes/agent/* and refs/remotes/agent-*/*.
+// AgentCommitsFile, in the host's common git dir, lists (one id per line) the commits that hac
+// fetch brought from the agent and that no human branch or tag held then. Only the host writes
+// it; the agent sees it read-only under /host-repo.
+const AgentCommitsFile = "hac-agent-commits"
+
+// acceptedBlobs collects every blob that a harness path had in the human's own history: the
+// commits of local branches and tags, minus the commits recorded in AgentCommitsFile. Other
+// remotes do not count (anyone with push access, a forge MCP included, can write them), and a
+// local branch made from an agent ref does not count until the human merges it with a commit
+// of their own (git merge --no-ff) or commits the change themselves.
 func acceptedBlobs(ctx context.Context, hostRepo string) (map[string]bool, error) {
 	git := func(args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + hostRepo}, args...)...)
 	}
-	refsOut, err := git("for-each-ref", "--format=%(refname)").Output()
-	if err != nil {
-		return nil, fmt.Errorf("host refs: %w", err)
-	}
-	var refs []string
-	for _, r := range strings.Fields(string(refsOut)) {
-		if strings.HasPrefix(r, "refs/remotes/agent/") || strings.HasPrefix(r, "refs/remotes/agent-") {
-			continue
+	agent := map[string]bool{}
+	if b, err := os.ReadFile(filepath.Join(hostRepo, AgentCommitsFile)); err == nil {
+		for _, id := range strings.Fields(string(b)) {
+			agent[id] = true
 		}
-		refs = append(refs, r)
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
 	out := map[string]bool{}
-	if len(refs) == 0 {
-		return out, nil
-	}
-	args := append([]string{"log", "--format=", "--raw", "--no-abbrev", "--no-renames", "--root", "-m"}, refs...)
-	args = append(args, "--")
+	args := []string{"log", "--format=commit %H", "--raw", "--no-abbrev", "--no-renames", "--root", "-m", "--full-history", "--sparse",
+		"--branches", "--tags", "--"}
 	for _, p := range render.ProtectedPaths {
 		args = append(args, ":(glob)"+p)
 	}
@@ -142,10 +170,17 @@ func acceptedBlobs(ctx context.Context, hostRepo string) (map[string]bool, error
 	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	skip := false
 	for sc.Scan() {
+		if id, ok := strings.CutPrefix(sc.Text(), "commit "); ok {
+			// -m repeats a merge's id once per parent, a "(from <parent>)" suffix after it
+			id, _, _ = strings.Cut(id, " ")
+			skip = agent[id]
+			continue
+		}
 		// :100644 100644 <old> <new> M\t<path>
 		f := strings.Fields(sc.Text())
-		if len(f) >= 5 && strings.HasPrefix(f[0], ":") && strings.Trim(f[3], "0") != "" {
+		if !skip && len(f) >= 5 && strings.HasPrefix(f[0], ":") && strings.Trim(f[3], "0") != "" {
 			out[f[3]] = true
 		}
 	}

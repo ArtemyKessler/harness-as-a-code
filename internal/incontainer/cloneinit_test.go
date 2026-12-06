@@ -179,3 +179,26 @@ func TestCloneInitLFS(t *testing.T) {
 		t.Fatalf("out: %s", out.String())
 	}
 }
+
+// Final review I6: a clone-init that died after moving .git into place is finished next time.
+func TestCloneInitResumesIncomplete(t *testing.T) {
+	wc, gd, dir := hostRepo(t)
+	sha := commit(t, wc, "f.txt", "f\n")
+	seed := t.TempDir()
+	os.WriteFile(filepath.Join(seed, "local.conf"), []byte("x\n"), 0o644)
+	o := CloneOptions{Dir: dir, HostRepo: gd, Branch: "main", Commit: sha, SeedDir: seed, Stdout: &bytes.Buffer{},
+		Seed: []SeedFile{{From: "local.conf", To: "local.conf"}}}
+	// the state a crash right after the rename leaves: .git without checkout or seed
+	mustGit(t, t.TempDir(), "clone", "-q", "--no-checkout", "--origin", "host", gd, filepath.Join(dir, ".hac-clone"))
+	os.Rename(filepath.Join(dir, ".hac-clone", ".git"), filepath.Join(dir, ".git"))
+	os.RemoveAll(filepath.Join(dir, ".hac-clone"))
+	if err := CloneInit(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "f.txt")); string(b) != "f\n" {
+		t.Fatalf("not checked out: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "local.conf")); err != nil {
+		t.Fatal("not seeded")
+	}
+}

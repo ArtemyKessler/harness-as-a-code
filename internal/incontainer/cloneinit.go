@@ -30,6 +30,9 @@ type CloneOptions struct {
 // CloneCreated starts the line clone-init prints when it created the clone (hac up journals it).
 const CloneCreated = "created the agent clone"
 
+// cloneDoneKey is set in the clone's config as clone-init's last step.
+const cloneDoneKey = "hac.cloneinit"
+
 // cloneTmp is where git clones before the .git dir moves into Dir: Dir is never empty
 // (dependency volumes are mounted inside it), and git clone refuses a non-empty directory.
 const cloneTmp = ".hac-clone"
@@ -38,7 +41,13 @@ const cloneTmp = ".hac-clone"
 // already exists is left untouched: it holds the agent's work.
 func CloneInit(ctx context.Context, o CloneOptions) error {
 	if _, err := os.Lstat(filepath.Join(o.Dir, ".git")); err == nil {
-		return nil
+		if done, _ := runGit(ctx, o.Dir, "config", "--get", cloneDoneKey); done == "true" {
+			return nil
+		}
+		// an earlier clone-init died part way; no agent ran on it (hac up stopped), start over
+		if err := os.RemoveAll(filepath.Join(o.Dir, ".git")); err != nil {
+			return err
+		}
 	}
 	tmp := filepath.Join(o.Dir, cloneTmp)
 	if err := os.RemoveAll(tmp); err != nil {
@@ -59,7 +68,7 @@ func CloneInit(ctx context.Context, o CloneOptions) error {
 		}
 	}
 	if o.Branch != "" {
-		if _, err := runGit(ctx, o.Dir, "checkout", "-q", "-B", o.Branch, o.Commit); err != nil {
+		if _, err := runGit(ctx, o.Dir, "checkout", "-q", "-f", "-B", o.Branch, o.Commit); err != nil {
 			return err
 		}
 		if _, err := runGit(ctx, o.Dir, "rev-parse", "--verify", "-q", "refs/remotes/host/"+o.Branch); err == nil {
@@ -67,7 +76,7 @@ func CloneInit(ctx context.Context, o CloneOptions) error {
 				return err
 			}
 		}
-	} else if _, err := runGit(ctx, o.Dir, "checkout", "-q", "--detach", o.Commit); err != nil {
+	} else if _, err := runGit(ctx, o.Dir, "checkout", "-q", "-f", "--detach", o.Commit); err != nil {
 		return err
 	}
 	if err := initSubmodules(ctx, o); err != nil {
@@ -75,6 +84,9 @@ func CloneInit(ctx context.Context, o CloneOptions) error {
 	}
 	copyLFS(ctx, o)
 	if err := seedFiles(o); err != nil {
+		return err
+	}
+	if _, err := runGit(ctx, o.Dir, "config", cloneDoneKey, "true"); err != nil {
 		return err
 	}
 	at := o.Branch

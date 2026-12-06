@@ -276,9 +276,15 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 			}
 			running := agentRunning(c.Context(), d, p)
 			if volumes && !force {
-				// the clone volume holds the agent's work: bring its branches home and refuse
-				// to destroy what a bundle cannot carry
-				if err := fetchAgent(c.Context(), *dir, d, stdout, stderr); err != nil {
+				// the clone volume holds the agent's work: stop the agent so nothing changes under
+				// the check, bring its branches home and refuse to destroy what a bundle cannot carry
+				if running {
+					if err := d.Docker.Run(c.Context(), docker.IO{Stdout: stderr, Stderr: stderr}, docker.Compose(p.project, p.compose, "stop", "agent")...); err != nil {
+						return fmt.Errorf("stop the agent: %w", err)
+					}
+					running = false
+				}
+				if err := fetchAgentIn(c.Context(), *dir, d, false, stdout, stderr); err != nil {
 					fmt.Fprintf(stdout, "hac down --volumes: could not fetch the agent's branches: %v\n", err)
 					fmt.Fprintln(stdout, "the volumes hold the agent's clone; run hac down --volumes --force to remove them anyway")
 					return exitError{1}
