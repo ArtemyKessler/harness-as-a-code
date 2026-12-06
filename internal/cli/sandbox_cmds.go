@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,11 +17,12 @@ import (
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/requests"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
 )
 
 // DriftItem is one way the sandbox differs from the declaration, lock or last hac up.
-type DriftItem struct{ Kind, Path, Msg string } // Kind: generated | protected | git | lock | sandbox
+type DriftItem struct{ Kind, Path, Msg string } // Kind: generated | protected | lock | sandbox | clone
 
 func (i DriftItem) String() string { return fmt.Sprintf("%s %s: %s", i.Kind, i.Path, i.Msg) }
 
@@ -77,11 +79,7 @@ func drift(ctx context.Context, dir string, d Deps, stdout io.Writer) ([]DriftIt
 		items = append(items, DriftItem{"lock", "harness.lock", "changed since hac up"})
 	}
 	for _, c := range sandbox.Diff(st.Baseline, pr.baseline) {
-		kind := "protected"
-		if strings.HasPrefix(c.Path, ".git/") {
-			kind = "git"
-		}
-		items = append(items, DriftItem{kind, c.Path, c.Kind})
+		items = append(items, DriftItem{"protected", c.Path, c.Kind})
 	}
 	running, err := servicesState(ctx, d.Docker, p)
 	if err != nil {
@@ -95,7 +93,32 @@ func drift(ctx context.Context, dir string, d Deps, stdout io.Writer) ([]DriftIt
 			items = append(items, DriftItem{"sandbox", svc, s})
 		}
 	}
+	if running["agent"] == "running" {
+		items = append(items, cloneHarness(ctx, d, p)...)
+	}
 	return items, st, p, nil
+}
+
+// cloneHarness runs hac harness-check in the agent container: harness files in the agent's
+// clone whose content the human never committed on the host. A check that cannot run is drift.
+func cloneHarness(ctx context.Context, d Deps, p sandboxPaths) []DriftItem {
+	var out, errb bytes.Buffer
+	err := d.Docker.Run(ctx, docker.IO{Stdout: &out, Stderr: &errb}, docker.Compose(p.project, p.compose,
+		"exec", "-T", "--user", fmt.Sprintf("%d:%d", d.UID, d.GID), "agent", "/usr/local/lib/hac/hac", "harness-check")...)
+	switch code := exitCodeOf(err); {
+	case err == nil:
+		return nil
+	case code == 1:
+		var items []DriftItem
+		for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if l != "" {
+				items = append(items, DriftItem{"clone", requests.Sanitize(l), "harness file not made by the human"})
+			}
+		}
+		return items
+	default:
+		return []DriftItem{{"clone", "harness-check", "could not run: " + requests.Sanitize(strings.TrimSpace(errb.String()+" "+err.Error()))}}
+	}
 }
 
 func expectedServices(pr *prepared) []string {
@@ -205,6 +228,9 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 					fmt.Fprintln(stdout, i)
 				}
 				fmt.Fprintln(stdout, "the sandbox drifted from the harness: review the changes, then run hac up --accept-changes")
+				if slices.ContainsFunc(items, func(i DriftItem) bool { return i.Kind == "clone" }) {
+					fmt.Fprintln(stdout, "clone items: restore the files in the clone or file a change request; hac up --accept-changes does not accept them")
+				}
 				return exitError{ExitViolations}
 			}
 			remindPending(*dir, stderr)

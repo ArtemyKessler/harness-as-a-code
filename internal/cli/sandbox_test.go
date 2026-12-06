@@ -443,7 +443,7 @@ func TestRunRefusesOnDrift(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "hac up --accept-changes") {
 		t.Fatalf("code %d: %s", code, out)
 	}
-	if s.dock.called(" exec ") {
+	if s.dock.called(" agent claude") {
 		t.Fatal("agent started despite drift")
 	}
 }
@@ -814,4 +814,52 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func cloneHarnessDrift(s *sbx) {
+	s.dock.runIO = func(cmd string, st docker.IO) (bool, error) {
+		if !strings.Contains(cmd, " agent /usr/local/lib/hac/hac harness-check") {
+			return false, nil
+		}
+		st.Stdout.Write([]byte("CLAUDE.md\nsub/\x1b[31mAGENTS.md\n"))
+		return true, &ExitCodeError{Code: 1}
+	}
+}
+
+func TestDriftReportsCloneHarness(t *testing.T) {
+	s := upped(t)
+	cloneHarnessDrift(s)
+	code, out, _ := s.run("drift")
+	if code != 1 || !strings.Contains(out, "clone CLAUDE.md: harness file not made by the human") ||
+		!strings.Contains(out, `sub/\u001b[31mAGENTS.md`) || strings.Contains(out, "\x1b") {
+		t.Fatalf("code %d: %q", code, out)
+	}
+	if !s.dock.called("exec -T --user 1000:1000 agent /usr/local/lib/hac/hac harness-check") {
+		t.Fatal(s.dock.calls)
+	}
+}
+
+func TestDriftCloneCheckFailureIsDrift(t *testing.T) {
+	s := upped(t)
+	s.dock.runIO = func(cmd string, st docker.IO) (bool, error) {
+		if strings.Contains(cmd, "harness-check") {
+			return true, &ExitCodeError{Code: 2}
+		}
+		return false, nil
+	}
+	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "clone harness-check") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestRunRefusesCloneHarnessDrift(t *testing.T) {
+	s := upped(t)
+	cloneHarnessDrift(s)
+	code, out, _ := s.run("run", "codex")
+	if code != 1 || !strings.Contains(out, "hac up --accept-changes does not accept them") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+	if s.dock.called(" agent codex") {
+		t.Fatal("agent started despite clone drift")
+	}
 }
