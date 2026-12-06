@@ -8,10 +8,12 @@ import (
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/version"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/claudecode"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/codex"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
 // MCPService is one MCP container.
@@ -35,10 +37,11 @@ type Inputs struct {
 	Volumes                            []string // "node_modules" → /workspace/node_modules, "~/.cache" → /home/agent/.cache
 	Agents                             []string // installed agents, for the rendered config mounts
 	GitName, GitEmail                  string
-	Registries                         bool              // mount the sandbox CA (agent) and leaves (egress-agent)
-	UID, GID                           int               // host user: the agent image is built with it; MCPs and Envoys run as it
-	LockHash, LocalHash                string            // "sha256:<hex>" of harness.lock and harness.local.yaml ("" when absent)
-	AgentVersions                      map[string]string // agent → locked version (HAC_AGENTS, commit trailers)
+	Registries                         bool                       // mount the sandbox CA (agent) and leaves (egress-agent)
+	UID, GID                           int                        // host user: the agent image is built with it; MCPs and Envoys run as it
+	LockHash, LocalHash                string                     // "sha256:<hex>" of harness.lock and harness.local.yaml ("" when absent)
+	AgentVersions                      map[string]string          // agent → locked version (HAC_AGENTS, commit trailers)
+	Auth                               map[string]spec.AuthChoice // effective sign-in per agent (auth.Effective)
 }
 
 // HarnessService is the built-in harness MCP and audit journal (plan 4).
@@ -210,6 +213,22 @@ func Compose(in Inputs) ([]byte, error) {
 		}
 	}
 	topVols := m{"ssh": m{"name": in.Project + "-ssh"}, WorkspaceVolume: m{"name": in.Project + "-" + WorkspaceVolume}}
+	// sign-in: the profile's login volume (external: it outlives every project) and the
+	// agent-only key files; values never appear here (agent login design §5)
+	if len(in.Auth) > 0 {
+		env[auth.Env] = auth.EnvValue(in.Auth)
+	}
+	for _, a := range sortedAgents(in.Auth) {
+		c := in.Auth[a]
+		if c.Method == auth.Subscription {
+			key := "auth-" + a
+			topVols[key] = m{"name": auth.Volume(a, c.Profile), "external": true}
+			vols = append(vols, m{"type": "volume", "source": key, "target": path.Join(auth.VolumeDir, a)})
+		}
+		if auth.KeyFile(c.Method) != "" {
+			vols = append(vols, bind(path.Join(in.StateDir, "auth", a), path.Join(auth.RunDir, a), true))
+		}
+	}
 	var targets []string
 	for _, v := range in.Volumes {
 		slug := VolumeSlug(v)
@@ -295,7 +314,7 @@ func harnessService(in Inputs) m {
 	}, nil)
 }
 
-func sortedAgents(mp map[string]string) []string {
+func sortedAgents[V any](mp map[string]V) []string {
 	out := make([]string, 0, len(mp))
 	for k := range mp {
 		out = append(out, k)

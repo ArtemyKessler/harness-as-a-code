@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
@@ -120,4 +122,59 @@ func writePrivate(dir, name, val string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, name), []byte(val), 0o600)
+}
+
+// writeAuth materializes the key file of each agent that signs in with a key or token
+// (<state>/auth/<agent>/<auth.KeyFile>), mounted read-only into the agent container only.
+// Old files go first, so switching back to a subscription leaves no key behind.
+func writeAuth(ctx context.Context, p sandboxPaths, d Deps, e spec.Harness, stdout io.Writer) error {
+	root := filepath.Join(p.state, "auth")
+	if err := os.RemoveAll(root); err != nil {
+		return step("auth", err)
+	}
+	choices := auth.Effective(e)
+	for _, a := range sortedKeys(choices) {
+		c := choices[a]
+		f := auth.KeyFile(c.Method)
+		if f == "" {
+			continue
+		}
+		field := "auth." + a
+		src, ok := e.Secrets[c.Secret]
+		if !ok {
+			return violation(stdout, "secrets.missing", field, fmt.Sprintf("%s: secret %s has no source in harness.local.yaml", a, c.Secret))
+		}
+		val, err := resolveSecret(ctx, d, c.Secret, src)
+		if err != nil {
+			return step("auth", fmt.Errorf("%s: %w", a, err))
+		}
+		if val == "" {
+			return violation(stdout, "secrets.missing", field, fmt.Sprintf("%s: secret %s is empty", a, c.Secret))
+		}
+		if err := writePrivate(filepath.Join(root, a), f, val); err != nil {
+			return step("auth", err)
+		}
+	}
+	return nil
+}
+
+// ensureAuthVolumes creates each missing login volume. It is external to every compose
+// project (down --volumes keeps it); Docker fills a new volume from the image directory, so
+// it belongs to the host user.
+func ensureAuthVolumes(ctx context.Context, dk docker.Runner, e spec.Harness) error {
+	choices := auth.Effective(e)
+	for _, a := range sortedKeys(choices) {
+		c := choices[a]
+		if c.Method != auth.Subscription {
+			continue
+		}
+		name := auth.Volume(a, c.Profile)
+		if dk.Run(ctx, docker.IO{}, "volume", "inspect", name) == nil {
+			continue
+		}
+		if err := dk.Run(ctx, docker.IO{}, "volume", "create", "--label", "dev.hac.auth="+a, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }

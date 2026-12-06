@@ -53,7 +53,8 @@ func TestComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Component{
-		{Service: "agent", Egress: []spec.Dest{{Host: "api.anthropic.com", Port: 443}}, Registries: []string{"registry.npmjs.org"}},
+		// login hosts of the default Claude Code subscription join the team egress (agent login design §5.4)
+		{Service: "agent", Egress: []spec.Dest{{Host: "api.anthropic.com", Port: 443}, {Host: "claude.ai", Port: 443}, {Host: "platform.claude.com", Port: 443}}, Registries: []string{"registry.npmjs.org"}},
 		{Service: "mcp-empty"},
 		{Service: "mcp-github", Egress: []spec.Dest{{Host: "api.github.com", Port: 443}, {Host: "db.internal", Port: 5432, TCP: true}}},
 	}

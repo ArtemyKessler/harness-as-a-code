@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
@@ -29,7 +31,7 @@ func (c Component) TCP() []spec.Dest {
 // Components lists the agent first, then MCP servers by name.
 func Components(r *spec.Resolved) ([]Component, error) {
 	e := r.Effective
-	agent, err := component("agent", e.Network.Egress)
+	agent, err := component("agent", agentEgress(e))
 	if err != nil {
 		return nil, err
 	}
@@ -85,4 +87,25 @@ func component(svc string, entries []string) (Component, error) {
 		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Port, b.Port))
 	})
 	return c, nil
+}
+
+// agentEgress is the team egress plus the login hosts of each agent's sign-in method
+// (agent login design §5.4), without duplicates.
+func agentEgress(e spec.Harness) []string {
+	out := slices.Clone(e.Network.Egress)
+	seen := map[string]bool{}
+	for _, s := range out {
+		if d, err := spec.ParseDest(s); err == nil {
+			seen[d.Host+":"+strconv.Itoa(d.Port)] = true
+		}
+	}
+	for a, c := range auth.Effective(e) {
+		for _, h := range auth.Hosts(a, c.Method) {
+			if !seen[h+":443"] {
+				seen[h+":443"] = true
+				out = append(out, h)
+			}
+		}
+	}
+	return out
 }

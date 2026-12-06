@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
@@ -262,6 +263,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		HostFiles: hookHostFiles(e.Hooks), Git: gl, Volumes: e.Volumes, Agents: agentNames,
 		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
 		LockHash: sha(pr.lockBytes), LocalHash: localHash(p.root), AgentVersions: agentVersions,
+		Auth: auth.Effective(e),
 	})
 	if err != nil {
 		return nil, err
@@ -570,6 +572,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := writeSecrets(ctx, p, d, e, stdout); err != nil {
 		return err
 	}
+	if err := writeAuth(ctx, p, d, e, stdout); err != nil {
+		return err
+	}
 	pub, err := ensureSSHKey(p)
 	if err != nil {
 		return step("ssh", err)
@@ -601,6 +606,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	}
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "build")...); err != nil {
 		return step("build", err)
+	}
+	if err := ensureAuthVolumes(ctx, dk, e); err != nil {
+		return step("auth volumes", err)
 	}
 	if err := cloneInit(ctx, dk, pr, d, stdout, stderr); err != nil {
 		return step("clone", err)
