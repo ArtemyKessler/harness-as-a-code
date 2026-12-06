@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
@@ -115,6 +117,7 @@ type prepared struct {
 	baseDF     string // runtime.base Dockerfile (repo path) when built locally
 	baseTag    string
 	images     map[string]string // mcp name → pulled image ref (image MCPs)
+	git        sandbox.GitLayout
 }
 
 // prepare resolves, verifies and renders without touching Docker. imageCmd answers the
@@ -184,16 +187,10 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	if err != nil {
 		return nil, err
 	}
-	gitFiles, err := gitRepoPaths(p.root, gl)
-	if err != nil {
+	if err := checkHostRepo(gl); err != nil {
 		return nil, err
 	}
-	rootFS := sandbox.DirFS(p.root)
-	for _, f := range gitFiles {
-		if err := scan.Protect(rootFS, f); err != nil {
-			return nil, err
-		}
-	}
+	pr.git = gl
 	pr.baseline = scan.Baseline
 
 	files, snap, err := build(r, fsys, l)
@@ -340,66 +337,82 @@ func checkDockerVersion(ctx context.Context, dk docker.Runner) error {
 	return nil
 }
 
-// hookManagers are tools whose git hook runs what a repository file declares.
-var hookManagers = map[string][]string{
-	"pre-commit": {".pre-commit-config.yaml"},
-	"lefthook":   {"lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".lefthook-local.yml"},
+// checkHostRepo refuses host repositories that a clone from the read-only git dir would
+// leave incomplete: shallow, partial (promisor) and alternates-backed object stores.
+func checkHostRepo(g sandbox.GitLayout) error {
+	refuse := func(why string) error {
+		return fmt.Errorf("hac needs a complete local repository to clone for the agent: %s; "+
+			"run git fetch --unshallow / git fetch --refetch, or clone without --reference", why)
+	}
+	if _, err := os.Lstat(filepath.Join(g.CommonDir, "shallow")); err == nil {
+		return refuse("the repository is shallow")
+	}
+	if _, err := os.Lstat(filepath.Join(g.CommonDir, "objects", "info", "alternates")); err == nil {
+		return refuse("the repository borrows objects from another one (objects/info/alternates)")
+	}
+	out, _ := exec.Command("git", "--git-dir="+g.CommonDir, "config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.promisor)$`).Output()
+	if strings.TrimSpace(string(out)) != "" {
+		return refuse("the repository is a partial clone")
+	}
+	return nil
 }
 
-// gitRepoPaths lists working-tree files that the host's git runs or reads as config (review C1):
-// the core.hooksPath directory, [include]d config files and the config of hook managers that the
-// installed hooks hand off to. hac up treats them as harness: read-only in the sandbox, in the baseline.
-func gitRepoPaths(root string, g sandbox.GitLayout) ([]string, error) {
-	inside := func(p string) (string, bool) {
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(root, p)
-		}
-		r, err := filepath.Rel(root, filepath.Clean(p))
-		if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) ||
-			r == ".git" || strings.HasPrefix(r, ".git"+string(filepath.Separator)) {
-			return "", false
-		}
-		return filepath.ToSlash(r), true
-	}
-	var out []string
-	list, err := exec.Command("git", "-C", root, "config", "--show-origin", "--null", "--list").Output()
+// hostHead is the host working copy's branch ("" when detached) and HEAD commit.
+func hostHead(root string) (branch, commit string, err error) {
+	c, err := exec.Command("git", "-C", root, "rev-parse", "--verify", "-q", "HEAD^{commit}").Output()
 	if err != nil {
-		return nil, fmt.Errorf("git config --list in %s: %w", root, err)
+		return "", "", errors.New("the repository has no commits yet: commit once, then run hac up (the agent works in a clone of HEAD)")
 	}
-	fields := strings.Split(string(list), "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		if f, ok := strings.CutPrefix(fields[i], "file:"); ok {
-			if r, ok := inside(f); ok && !slices.Contains(out, r) {
-				out = append(out, r)
-			}
-		}
+	b, _ := exec.Command("git", "-C", root, "symbolic-ref", "--quiet", "--short", "HEAD").Output()
+	return strings.TrimSpace(string(b)), strings.TrimSpace(string(c)), nil
+}
+
+// stageSeed copies the seed sources from the host working copy into dst (recreated on each
+// up), which clone-init sees read-only. Only regular files are staged: a symlink could lead
+// anywhere on the host. A missing source is skipped; clone-init warns about it.
+func stageSeed(root, dst string, seed []spec.SeedEntry) error {
+	if err := os.RemoveAll(dst); err != nil {
+		return err
 	}
-	if hp, err := exec.Command("git", "-C", root, "config", "--get", "core.hooksPath").Output(); err == nil {
-		if v := strings.TrimSpace(string(hp)); v != "" && !strings.HasPrefix(v, "~") {
-			if r, ok := inside(v); ok && !slices.Contains(out, r) {
-				out = append(out, r)
-			}
-		}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
 	}
-	hooks, _ := os.ReadDir(filepath.Join(g.CommonDir, "hooks"))
-	for _, h := range hooks {
-		if h.IsDir() || strings.HasSuffix(h.Name(), ".sample") {
+	src, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	for _, e := range seed {
+		from := path.Clean(e.From)
+		st, err := src.Lstat(from)
+		if err != nil || !st.Mode().IsRegular() {
 			continue
 		}
-		b, _ := os.ReadFile(filepath.Join(g.CommonDir, "hooks", h.Name()))
-		for tool, files := range hookManagers {
-			if !strings.Contains(string(b), tool) {
-				continue
-			}
-			for _, f := range files {
-				if _, err := os.Stat(filepath.Join(root, f)); err == nil && !slices.Contains(out, f) {
-					out = append(out, f)
-				}
-			}
+		b, err := fs.ReadFile(src.FS(), from)
+		if err != nil {
+			return fmt.Errorf("seed %s: %w", from, err)
+		}
+		out := filepath.Join(dst, filepath.FromSlash(from))
+		if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(out, b, st.Mode().Perm()|0o400); err != nil {
+			return err
 		}
 	}
-	slices.Sort(out)
-	return out, nil
+	return nil
+}
+
+// withoutGitKeys drops baseline entries of the host .git, which older versions recorded:
+// the agent no longer sees the host .git, so they are not harness any more.
+func withoutGitKeys(b sandbox.Baseline) sandbox.Baseline {
+	out := sandbox.Baseline{}
+	for k, v := range b {
+		if k != ".git" && !strings.HasPrefix(k, ".git/") {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // baselineFile keeps the accepted harness baseline across hac down (review C3): a sandbox that
@@ -467,7 +480,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		return step("state", err)
 	}
 	if prev != nil {
-		if changes := sandbox.Diff(prev, pr.baseline); len(changes) > 0 {
+		if changes := sandbox.Diff(withoutGitKeys(prev), pr.baseline); len(changes) > 0 {
 			fmt.Fprintln(stdout, "harness paths changed since the last hac up (review them; the agent may have made them):")
 			for _, c := range changes {
 				fmt.Fprintf(stdout, "  %s %s\n", c.Kind, c.Path)
@@ -479,7 +492,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		}
 	}
 
-	// accepted (no changes, or --accept-changes); the agent's wrapper checks against it too
+	// accepted (no changes, or --accept-changes)
 	if err := os.MkdirAll(p.state, 0o700); err != nil {
 		return step("state", err)
 	}
@@ -589,6 +602,9 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "build")...); err != nil {
 		return step("build", err)
 	}
+	if err := cloneInit(ctx, dk, pr, d, stdout, stderr); err != nil {
+		return step("clone", err)
+	}
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans", "--force-recreate")...); err != nil {
 		return step("start", err)
 	}
@@ -621,6 +637,37 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		fmt.Fprintln(stdout, "  runtime  local-build (not the CI image)")
 	}
 	return nil
+}
+
+// seedMount is where clone-init sees the staged seed sources.
+const seedMount = "/run/hac/seed"
+
+// cloneInit creates the agent's clone in the workspace volume (once: an existing clone holds
+// the agent's work and is left alone) by running hac clone-init in a one-shot agent container.
+func cloneInit(ctx context.Context, dk docker.Runner, pr *prepared, d Deps, stdout, stderr io.Writer) error {
+	p, e := pr.paths, pr.r.Effective
+	branch, commit, err := hostHead(p.root)
+	if err != nil {
+		return err
+	}
+	seedDir := filepath.Join(p.state, "seed")
+	if err := stageSeed(p.root, seedDir, e.Workspace.Seed); err != nil {
+		return err
+	}
+	args := []string{"run", "--rm", "--no-deps", "-T", "--user", fmt.Sprintf("%d:%d", d.UID, d.GID),
+		"-v", seedDir + ":" + seedMount + ":ro", "--entrypoint", "/usr/local/lib/hac/hac", "agent", "clone-init",
+		"--dir", render.Workspace, "--host-repo", incontainer.HostRepoDir, "--branch", branch, "--commit", commit, "--seed-dir", seedMount}
+	for _, s := range e.Workspace.Seed {
+		args = append(args, "--seed-from", path.Clean(s.From), "--seed-to", path.Clean(s.To))
+	}
+	var out bytes.Buffer
+	if err := dk.Run(ctx, docker.IO{Stdout: io.MultiWriter(stdout, &out), Stderr: stderr}, docker.Compose(p.project, p.compose, args...)...); err != nil {
+		return err
+	}
+	return hostEvent(p.root, d, audit.CloneInit, "agent clone checked", map[string]any{
+		"hac.clone.branch": branch, "hac.clone.commit": commit,
+		"hac.clone.created": strings.Contains(out.String(), incontainer.CloneCreated),
+	})
 }
 
 // skillsDirs is where each agent reads skills (git skills are materialized there).

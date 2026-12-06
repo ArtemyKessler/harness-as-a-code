@@ -130,26 +130,6 @@ func scanLink(fsys fs.FS, p string, res *ScanResult, mounted func(string) bool) 
 	return res.hashTree(fsys, rel, st)
 }
 
-// Protect makes an existing repository path harness: mounted read-only and hashed into the
-// baseline (used for files the host's git runs or reads, review C1).
-func (r *ScanResult) Protect(fsys fs.FS, p string) error {
-	st, err := fs.Stat(fsys, p)
-	if err != nil {
-		return nil
-	}
-	covered := false
-	for _, m := range r.Mounts {
-		if p == m || strings.HasPrefix(p, m+"/") {
-			covered = true
-		}
-	}
-	if !covered {
-		r.Mounts = append(r.Mounts, p)
-		slices.Sort(r.Mounts)
-	}
-	return r.hashTree(fsys, p, st)
-}
-
 func (r *ScanResult) hashTree(fsys fs.FS, p string, st fs.FileInfo) error {
 	hash := func(f string) error {
 		if _, ok := r.Baseline[f]; ok {

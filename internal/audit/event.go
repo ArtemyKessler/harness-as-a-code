@@ -36,6 +36,7 @@ const (
 	HostBypass      = "host.bypass"
 	Dropped         = "audit.dropped"
 	CloneSync       = "clone.sync"
+	CloneInit       = "clone.init"
 )
 
 // Event returns the hac.event attribute.

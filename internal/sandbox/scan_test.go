@@ -88,8 +88,6 @@ func TestReadGitLayoutWorktree(t *testing.T) {
 	}
 }
 
-
-
 // Review I1: CLAUDE.md -> AGENTS.md is the common layout. The link and what it points at are
 // harness: both are mounted read-only and recorded, so retargeting or editing the target is drift.
 func TestScanSymlinkedHarness(t *testing.T) {
@@ -135,5 +133,3 @@ func TestScanDirFSReadsLinks(t *testing.T) {
 		t.Fatalf("%v %v %v", err, r.Baseline, r.Mounts)
 	}
 }
-
-

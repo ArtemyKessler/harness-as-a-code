@@ -88,6 +88,31 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 			return nil
 		},
 	})
+	var co incontainer.CloneOptions
+	var seedFrom, seedTo []string
+	ci := &cobra.Command{
+		Use: "clone-init", Hidden: true, Args: cobra.NoArgs,
+		Short: "Create the agent's clone in the workspace volume (once) from the read-only host repository",
+		RunE: func(c *cobra.Command, _ []string) error {
+			if len(seedFrom) != len(seedTo) {
+				return fmt.Errorf("clone-init: --seed-from and --seed-to must pair up")
+			}
+			for i := range seedFrom {
+				co.Seed = append(co.Seed, incontainer.SeedFile{From: seedFrom[i], To: seedTo[i]})
+			}
+			co.Stdout = stdout
+			return incontainer.CloneInit(c.Context(), co)
+		},
+	}
+	ci.Flags().StringVar(&co.Dir, "dir", render.Workspace, "workspace volume")
+	ci.Flags().StringVar(&co.HostRepo, "host-repo", incontainer.HostRepoDir, "read-only host git dir")
+	ci.Flags().StringVar(&co.Branch, "branch", "", "host branch (empty: detached)")
+	ci.Flags().StringVar(&co.Commit, "commit", "", "host HEAD commit")
+	ci.Flags().StringVar(&co.SeedDir, "seed-dir", "", "staged seed sources")
+	ci.Flags().StringArrayVar(&seedFrom, "seed-from", nil, "seed source (pairs with --seed-to)")
+	ci.Flags().StringArrayVar(&seedTo, "seed-to", nil, "seed target in the clone")
+	ci.MarkFlagRequired("commit")
+	root.AddCommand(ci)
 	root.AddCommand(&cobra.Command{
 		Use: "sandbox-init", Hidden: true, Short: "Agent container init: CA trust, agent lock, sshd",
 		RunE: func(*cobra.Command, []string) error { return incontainer.SandboxInit(stdout, stderr) },

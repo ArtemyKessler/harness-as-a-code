@@ -245,9 +245,6 @@ func agentMounts(t *testing.T, in Inputs) mountsOf {
 	return out
 }
 
-
-
-
 func TestComposeGitConfigEnv(t *testing.T) {
 	for _, c := range []struct {
 		in   Inputs
