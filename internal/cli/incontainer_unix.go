@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"os"
 
@@ -53,12 +55,37 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 		Use: "agent-exec <agent> [args...]", Hidden: true, Args: cobra.MinimumNArgs(1),
 		DisableFlagParsing: true,
 		Short:              "Run an agent CLI under the one-agent lock",
-		RunE: func(_ *cobra.Command, args []string) error {
-			if err := incontainer.CheckHarness(os.DirFS(render.Workspace), incontainer.BaselineFile, incontainer.WorkspaceVolumes()); err != nil {
+		RunE: func(c *cobra.Command, args []string) error {
+			// follow the host first, so a version the human just committed counts as accepted
+			ctx, cancel := context.WithTimeout(c.Context(), incontainer.SyncTimeout)
+			_, _ = incontainer.Sync(ctx, render.Workspace)
+			cancel()
+			bad, err := incontainer.CheckClone(c.Context(), render.Workspace, incontainer.HostRepoDir, incontainer.WorkspaceVolumes())
+			if err != nil {
+				return err
+			}
+			if err := incontainer.CheckCloneErr(bad); err != nil {
 				return err
 			}
 			return incontainer.AgentExec("/run/hac/agent.lock", "/usr/local/lib/hac/real", args[0], args[1:],
 				incontainer.Poster(os.Getenv("HAC_AUDIT_URL")))
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use: "harness-check", Hidden: true, Args: cobra.NoArgs,
+		Short: "List harness files in the agent clone that the human never accepted (for hac drift)",
+		RunE: func(c *cobra.Command, _ []string) error {
+			bad, err := incontainer.CheckClone(c.Context(), render.Workspace, incontainer.HostRepoDir, incontainer.WorkspaceVolumes())
+			if err != nil {
+				return err
+			}
+			for _, p := range bad {
+				fmt.Fprintln(stdout, p)
+			}
+			if len(bad) > 0 {
+				return exitError{1}
+			}
+			return nil
 		},
 	})
 	root.AddCommand(&cobra.Command{
