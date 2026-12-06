@@ -23,6 +23,22 @@ type Harness struct {
 	Autonomy     string                  `yaml:"autonomy"`
 	Secrets      map[string]SecretSource `yaml:"secrets"`
 	Workspace    Workspace               `yaml:"workspace"`
+	Auth         map[string]AuthChoice   `yaml:"auth"`        // personal layer only
+	AuthPolicy   map[string]AuthRule     `yaml:"auth_policy"` // team layer only
+}
+
+// AuthChoice is how the developer signs an agent in (agent login design §4.1).
+type AuthChoice struct {
+	Method  string `yaml:"method"`  // subscription | setup_token | api_key
+	Secret  string `yaml:"secret"`  // name in the personal secrets map (api_key, setup_token)
+	Profile string `yaml:"profile"` // subscription only; selects the login volume
+}
+
+// AuthRule restricts how developers may sign an agent in (agent login design §4.2).
+type AuthRule struct {
+	Methods   []string `yaml:"methods"`   // empty = all
+	Org       string   `yaml:"org"`       // Claude Code forceLoginOrgUUID
+	Workspace string   `yaml:"workspace"` // Codex forced_chatgpt_workspace_id
 }
 
 // Workspace configures the agent's clone (agent clone design §4.5). Team layer only.
@@ -87,9 +103,17 @@ type Network struct {
 	Registries []string `yaml:"registries"`
 }
 
+// SecretSource is where a personal secret comes from; exactly one field is set.
 type SecretSource struct {
-	Env  string `yaml:"env"`
-	File string `yaml:"file"`
+	Env      string    `yaml:"env"`
+	File     string    `yaml:"file"`
+	Keychain *Keychain `yaml:"keychain"`
+}
+
+// Keychain names an entry of the OS keychain (macOS Keychain, Linux libsecret).
+type Keychain struct {
+	Service string `yaml:"service"`
+	Account string `yaml:"account"`
 }
 
 // SupportedAgents lists agent keys hac can render.

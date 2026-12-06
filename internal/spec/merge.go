@@ -50,9 +50,13 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 		add("team.field", "secrets", "secret sources are personal; set them in harness.local.yaml")
 	}
 
+	if len(t.Auth) > 0 {
+		add("team.field", "auth", "auth is personal; set it in harness.local.yaml")
+	}
+
 	r := &Resolved{Team: t, Origin: map[string]Layer{}}
 	e := clone(t)
-	e.Autonomy, e.Secrets = "", nil
+	e.Autonomy, e.Secrets, e.Auth = "", nil, nil
 	r.Warnings = append(r.Warnings, team.Warnings...)
 	r.Expanded.Instructions = slices.Clone(team.Expanded.Instructions)
 	r.Expanded.Skills = slices.Clone(team.Expanded.Skills)
@@ -76,6 +80,9 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 		}
 		if len(l.Volumes) > 0 {
 			add("local.field", "volumes", "volumes are set by the team layer")
+		}
+		if len(l.AuthPolicy) > 0 {
+			add("local.field", "auth_policy", "auth_policy is set by the team layer")
 		}
 		if len(l.Workspace.Seed) > 0 {
 			add("local.field", "workspace", "workspace is team-only; change it through a team request")
@@ -157,6 +164,10 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 		e.Instructions = append(e.Instructions, l.Instructions...)
 		e.Skills = append(e.Skills, l.Skills...)
 		e.Secrets = l.Secrets
+		e.Auth = maps.Clone(l.Auth)
+		for a := range l.Auth {
+			r.Origin["auth."+a] = LayerLocal
+		}
 		if l.Autonomy != "" {
 			e.Autonomy = l.Autonomy
 			r.Origin["autonomy"] = LayerLocal
@@ -223,5 +234,7 @@ func clone(h *Harness) Harness {
 	c.Model = maps.Clone(h.Model)
 	c.Volumes = slices.Clone(h.Volumes)
 	c.Secrets = maps.Clone(h.Secrets)
+	c.Auth = maps.Clone(h.Auth)
+	c.AuthPolicy = maps.Clone(h.AuthPolicy)
 	return c
 }

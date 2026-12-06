@@ -12,6 +12,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
@@ -118,6 +119,8 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 		}
 	}
 
+	vs = append(vs, checkAuth(e)...)
+
 	files := []string{"harness.yaml", "harness.local.yaml"}
 	_ = fs.WalkDir(fsys, "harness", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -176,4 +179,85 @@ func seedPathProblem(p string) string {
 		return "is a harness path; harness files come from git, not from seed"
 	}
 	return ""
+}
+
+// checkAuth validates personal sign-in choices against the team auth_policy and the secret
+// sources they use (agent login design §4).
+func checkAuth(e spec.Harness) []spec.Violation {
+	var vs []spec.Violation
+	add := func(rule, path, msg string) { vs = append(vs, spec.Violation{Rule: rule, Path: path, Msg: msg}) }
+	for _, a := range sortedKeys(e.AuthPolicy) {
+		field := "auth_policy." + a
+		if _, ok := e.Agents[a]; !ok {
+			add("auth.agent", field, a+" is not declared under agents")
+			continue
+		}
+		for _, m := range e.AuthPolicy[a].Methods {
+			if !slices.Contains(auth.Methods(a), m) {
+				add("auth.method", field, fmt.Sprintf("%s: unknown method %q (want one of %s)", a, m, strings.Join(auth.Methods(a), ", ")))
+			}
+		}
+	}
+	for _, a := range sortedKeys(e.Auth) {
+		field := "auth." + a
+		c := e.Auth[a]
+		if _, ok := e.Agents[a]; !ok {
+			add("auth.agent", field, a+" is not declared under agents")
+			continue
+		}
+		m := c.Method
+		if m == "" {
+			m = auth.Subscription
+		}
+		if !slices.Contains(auth.Methods(a), m) {
+			add("auth.method", field, fmt.Sprintf("%s: unknown method %q (want one of %s)", a, m, strings.Join(auth.Methods(a), ", ")))
+			continue
+		}
+		rule := e.AuthPolicy[a]
+		if len(rule.Methods) > 0 && !slices.Contains(rule.Methods, m) {
+			add("auth.method", field, fmt.Sprintf("%s: %s is not allowed by auth_policy (allowed: %s)", a, m, strings.Join(rule.Methods, ", ")))
+		}
+		if auth.KeyFile(m) != "" {
+			if c.Secret == "" {
+				add("auth.secret", field, fmt.Sprintf("%s: %s needs secret: <name of a source under secrets>", a, m))
+			} else if _, ok := e.Secrets[c.Secret]; !ok {
+				add("auth.secret", field, fmt.Sprintf("%s: secret %s has no source under secrets", a, c.Secret))
+			}
+			if c.Profile != "" {
+				add("auth.profile", field, fmt.Sprintf("%s: profile applies to subscription logins only", a))
+			}
+		} else {
+			if c.Secret != "" {
+				add("auth.secret", field, fmt.Sprintf("%s: a subscription login takes no secret", a))
+			}
+			if c.Profile != "" && !auth.ValidProfile(c.Profile) {
+				add("auth.profile", field, fmt.Sprintf("%q: profile names are lowercase letters, digits and -, up to 32", c.Profile))
+			}
+		}
+		if a == "claude-code" && m == auth.APIKey && rule.Org != "" {
+			add("auth.org-key", field, "auth_policy pins a Claude organization, which rejects API keys; use subscription or setup_token")
+		}
+	}
+	for _, n := range sortedKeys(e.Secrets) {
+		s := e.Secrets[n]
+		set := 0
+		for _, ok := range []bool{s.Env != "", s.File != "", s.Keychain != nil} {
+			if ok {
+				set++
+			}
+		}
+		if set != 1 || (s.Keychain != nil && s.Keychain.Service == "") {
+			add("secrets.source", "secrets."+n, "set exactly one of env, file or keychain (keychain needs service)")
+		}
+	}
+	return vs
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
 }
