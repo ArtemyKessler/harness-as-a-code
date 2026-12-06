@@ -66,31 +66,12 @@ services:
         security_opt:
             - no-new-privileges:true
         volumes:
-            - source: /repo
+            - source: workspace
               target: /workspace
-              type: bind
+              type: volume
             - read_only: true
-              source: /repo/.hac
-              target: /workspace/.hac
-              type: bind
-            - read_only: true
-              source: /repo/harness.lock
-              target: /workspace/harness.lock
-              type: bind
-            - read_only: true
-              source: /repo/harness.yaml
-              target: /workspace/harness.yaml
-              type: bind
-            - source: /repo/.git
-              target: /workspace/.git
-              type: bind
-            - read_only: true
-              source: /repo/.git/hooks
-              target: /workspace/.git/hooks
-              type: bind
-            - read_only: true
-              source: /repo/.git/config
-              target: /workspace/.git/config
+              source: /repo/.git
+              target: /host-repo
               type: bind
             - read_only: true
               source: /repo/.hac/render/claude-code/etc/claude-code
@@ -106,10 +87,6 @@ services:
             - read_only: true
               source: /state/ssh/authorized_keys
               target: /etc/hac/authorized_keys
-              type: bind
-            - read_only: true
-              source: /state/baseline.json
-              target: /etc/hac/baseline.json
               type: bind
     egress-agent:
         cap_drop:
@@ -186,30 +163,6 @@ services:
               source: /repo
               target: /workspace
               type: bind
-            - read_only: true
-              source: /repo/.hac
-              target: /workspace/.hac
-              type: bind
-            - read_only: true
-              source: /repo/harness.lock
-              target: /workspace/harness.lock
-              type: bind
-            - read_only: true
-              source: /repo/harness.yaml
-              target: /workspace/harness.yaml
-              type: bind
-            - read_only: true
-              source: /repo/.git
-              target: /workspace/.git
-              type: bind
-            - read_only: true
-              source: /repo/.git/hooks
-              target: /workspace/.git/hooks
-              type: bind
-            - read_only: true
-              source: /repo/.git/config
-              target: /workspace/.git/config
-              type: bind
             - source: /repo/.hac/requests
               target: /requests
               type: bind
@@ -251,3 +204,5 @@ services:
 volumes:
     ssh:
         name: hac-app-12345678-ssh
+    workspace:
+        name: hac-app-12345678-workspace

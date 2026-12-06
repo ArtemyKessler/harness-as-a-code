@@ -21,6 +21,7 @@ type MCPService struct {
 	Workspace string   // "", "ro" or "rw" (from mounts)
 	Command   bool     // command MCP: harness/ mounted read-only
 	Secrets   []string // names; values live in files under StateDir/secrets/<name>/
+	HostFiles []string // repository paths of the command, run from read-only host copies (render.HostRepo)
 }
 
 // Inputs is everything Compose needs; host paths are absolute.
@@ -29,7 +30,7 @@ type Inputs struct {
 	Components                         []Component // agent first (Components order)
 	AgentImage                         string
 	MCPs                               []MCPService // sorted by Name
-	Mounts                             []string     // ScanResult.Mounts
+	HostFiles                          []string     // hook scripts the agent's hooks run, from read-only host copies
 	Git                                GitLayout
 	Volumes                            []string // "node_modules" → /workspace/node_modules, "~/.cache" → /home/agent/.cache
 	Agents                             []string // installed agents, for the rendered config mounts
@@ -103,29 +104,23 @@ func with(base m, extra m) m {
 	return out
 }
 
-// workspaceMounts is the working copy plus the read-only harness overlays and git paths.
-func workspaceMounts(in Inputs, ro bool) []any {
-	vs := []any{bind(in.Root, render.Workspace, ro)}
-	for _, p := range in.Mounts {
-		vs = append(vs, bind(path.Join(in.Root, p), render.WorkspacePath(p), true))
+// WorkspaceVolume is the compose key of the agent's clone (agent clone design §4.1).
+const WorkspaceVolume = "workspace"
+
+// cloneMount is the agent's clone at /workspace.
+func cloneMount(ro bool) m {
+	v := m{"type": "volume", "source": WorkspaceVolume, "target": render.Workspace}
+	if ro {
+		v["read_only"] = true
 	}
-	g := in.Git
-	if !g.Worktree {
-		// .git self-mounted: a directory holding mounts cannot be renamed (review C1)
-		return append(vs, bind(g.GitDir, render.WorkspacePath(".git"), ro),
-			bind(path.Join(g.CommonDir, "hooks"), render.WorkspacePath(".git/hooks"), true),
-			bind(path.Join(g.CommonDir, "config"), render.WorkspacePath(".git/config"), true))
-	}
-	vs = append(vs, bind(g.DotGit, render.WorkspacePath(".git"), true), bind(g.CommonDir, g.InCommonDir, ro))
-	if !strings.HasPrefix(g.GitDir, g.CommonDir+"/") {
-		vs = append(vs, bind(g.GitDir, g.InGitDir, ro))
-	}
-	vs = append(vs, bind(path.Join(g.CommonDir, "hooks"), path.Join(g.InCommonDir, "hooks"), true),
-		bind(path.Join(g.CommonDir, "config"), path.Join(g.InCommonDir, "config"), true),
-		bind(path.Join(g.GitDir, "commondir"), path.Join(g.InGitDir, "commondir"), true),
-		bind(path.Join(g.GitDir, "gitdir"), path.Join(g.InGitDir, "gitdir"), true))
-	if g.WorktreeConfig {
-		vs = append(vs, bind(path.Join(g.GitDir, "config.worktree"), path.Join(g.InGitDir, "config.worktree"), true))
+	return v
+}
+
+// hostFileMounts binds the host's copies of files the sandbox runs on trust, read-only.
+func hostFileMounts(in Inputs, files []string) []any {
+	var vs []any
+	for _, p := range files {
+		vs = append(vs, bind(path.Join(in.Root, p), render.HostRepoPath(p), true))
 	}
 	return vs
 }
@@ -204,13 +199,9 @@ func Compose(in Inputs) ([]byte, error) {
 	// every git hook goes through the dispatcher, which runs the repository's own hook and adds
 	// the Harness-* trailers to agent commits; env config outranks the repository's core.hooksPath
 	env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "core.hooksPath", incontainer.GitHooksDir
-	if in.Git.Worktree {
-		// the other worktrees' paths do not exist in the sandbox: never prune them (review I4)
-		env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"] = "2", "gc.worktreePruneExpire", "never"
-	}
 	env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_NAME"] = in.GitName, in.GitName
 	env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"] = in.GitEmail, in.GitEmail
-	vols := workspaceMounts(in, false)
+	vols := append([]any{cloneMount(false), bind(in.Git.CommonDir, incontainer.HostRepoDir, true)}, hostFileMounts(in, in.HostFiles)...)
 	agents := slices.Clone(in.Agents)
 	slices.Sort(agents)
 	for _, a := range agents {
@@ -218,7 +209,7 @@ func Compose(in Inputs) ([]byte, error) {
 			vols = append(vols, bind(path.Join(in.RenderDir, a, p), p, true))
 		}
 	}
-	topVols := m{"ssh": m{"name": in.Project + "-ssh"}}
+	topVols := m{"ssh": m{"name": in.Project + "-ssh"}, WorkspaceVolume: m{"name": in.Project + "-" + WorkspaceVolume}}
 	var targets []string
 	for _, v := range in.Volumes {
 		slug := VolumeSlug(v)
@@ -230,8 +221,7 @@ func Compose(in Inputs) ([]byte, error) {
 		env[incontainer.VolumesEnv] = strings.Join(targets, ":")
 	}
 	vols = append(vols, m{"type": "volume", "source": "ssh", "target": "/var/lib/hac-ssh"},
-		bind(path.Join(in.StateDir, "ssh", "authorized_keys"), "/etc/hac/authorized_keys", true),
-		bind(path.Join(in.StateDir, "baseline.json"), incontainer.BaselineFile, true))
+		bind(path.Join(in.StateDir, "ssh", "authorized_keys"), "/etc/hac/authorized_keys", true))
 	if in.Registries {
 		vols = append(vols, bind(path.Join(in.StateDir, "pki", "ca.crt"), incontainer.CACert, true))
 		env["NODE_EXTRA_CA_CERTS"] = incontainer.CACert
@@ -264,13 +254,11 @@ func Compose(in Inputs) ([]byte, error) {
 		if len(s.Secrets) > 0 {
 			mv = append(mv, bind(path.Join(in.StateDir, "secrets", s.Name), "/run/hac/secrets", true))
 		}
-		switch s.Workspace {
-		case "ro", "rw":
-			mv = append(mv, workspaceMounts(in, s.Workspace == "ro")...)
-		default:
-			if s.Command {
-				mv = append(mv, bind(path.Join(in.Root, "harness"), render.WorkspacePath("harness"), true))
-			}
+		if s.Workspace == "ro" || s.Workspace == "rw" {
+			mv = append(mv, cloneMount(s.Workspace == "ro"))
+		}
+		if s.Command {
+			mv = append(mv, hostFileMounts(in, s.HostFiles)...)
 		}
 		svcDef := m{
 			"image": s.Image, "build": m{"context": path.Join(in.Root, ".hac", "build"), "dockerfile": svc + ".Dockerfile"},
@@ -291,7 +279,8 @@ func Compose(in Inputs) ([]byte, error) {
 // harnessService is the only writer of .hac/requests and .hac/logs: it files change
 // requests (MCP) and appends journal events; it has no route outside the sandbox.
 func harnessService(in Inputs) m {
-	vols := append(workspaceMounts(in, true),
+	// the human's declaration, read-only: mcp-harness is hac's own service, the agent cannot write it
+	vols := append([]any{bind(in.Root, render.Workspace, true)},
 		bind(path.Join(in.Root, ".hac", "requests"), "/requests", false),
 		bind(path.Join(in.Root, ".hac", "logs"), "/logs", false))
 	return with(m{

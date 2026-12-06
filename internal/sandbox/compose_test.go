@@ -15,7 +15,6 @@ var minimalIn = Inputs{
 	Project: "hac-app-12345678", Root: "/repo", StateDir: "/state", RenderDir: "/repo/.hac/render",
 	Components: []Component{{Service: "agent", Egress: []spec.Dest{{Host: "api.anthropic.com", Port: 443}}}},
 	AgentImage: "hac-agent-hac-app-12345678:0123456789ab",
-	Mounts:     []string{".hac", "harness.lock", "harness.yaml"},
 	Git:        GitLayout{DotGit: "/repo/.git", GitDir: "/repo/.git", CommonDir: "/repo/.git"},
 	Agents:     []string{"claude-code"},
 	GitName:    "Dev", GitEmail: "dev@example.com",
@@ -30,10 +29,10 @@ var fullIn = Inputs{
 	},
 	AgentImage: "hac-agent-hac-app-12345678:0123456789ab",
 	MCPs: []MCPService{
-		{Name: "db", Image: "hac-mcp-hac-app-12345678-db:aaaaaaaaaaaa", Workspace: "ro", Command: true},
+		{Name: "db", Image: "hac-mcp-hac-app-12345678-db:aaaaaaaaaaaa", Workspace: "ro", Command: true, HostFiles: []string{"harness/tools"}},
 		{Name: "github", Image: "hac-mcp-hac-app-12345678-github:bbbbbbbbbbbb", Secrets: []string{"GITHUB_TOKEN"}},
 	},
-	Mounts: []string{".claude", ".hac", "harness", "harness.lock", "harness.yaml", "sub/AGENTS.md"},
+	HostFiles: []string{"harness/hooks/check.sh"},
 	Git: GitLayout{DotGit: "/wt/.git", GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true,
 		InGitDir: "/repo/.git/worktrees/wt", InCommonDir: "/repo/.git"},
 	Volumes: []string{"node_modules", "~/.cache"},
@@ -141,14 +140,13 @@ func TestComposeIsolation(t *testing.T) {
 	for _, v := range doc.Services["agent"].Volumes {
 		ro[v.Target] = v.ReadOnly
 	}
-	for _, p := range []string{"/workspace/harness", "/workspace/harness.yaml", "/workspace/sub/AGENTS.md", "/workspace/.claude",
-		"/repo/.git/hooks", "/repo/.git/config", "/repo/.git/worktrees/wt/config.worktree", "/etc/claude-code", "/etc/codex"} {
+	for _, p := range []string{"/host-repo", "/etc/hac/repo/harness/hooks/check.sh", "/etc/claude-code", "/etc/codex"} {
 		if v, ok := ro[p]; !ok || !v {
 			t.Errorf("%s must be mounted read-only in agent (mounted=%v)", p, ok)
 		}
 	}
-	if ro["/workspace"] || ro["/repo/.git"] {
-		t.Error("workspace and git dir must be writable")
+	if v, ok := ro["/workspace"]; !ok || v {
+		t.Error("the clone volume must be writable")
 	}
 }
 
@@ -247,52 +245,8 @@ func agentMounts(t *testing.T, in Inputs) mountsOf {
 	return out
 }
 
-// Review C1: .git must be a mountpoint (a directory holding mounts cannot be renamed, so the
-// agent cannot swap in its own .git), and a worktree's links to its git dirs are read-only.
-func TestComposeGitLinksPinned(t *testing.T) {
-	m := agentMounts(t, minimalIn)
-	if g, ok := m["/workspace/.git"]; !ok || g.Source != "/repo/.git" || g.RO {
-		t.Errorf("plain .git not self-mounted rw: %v", m)
-	}
-	m = agentMounts(t, fullIn)
-	for target, src := range map[string]string{
-		"/workspace/.git": "/wt/.git", "/repo/.git/worktrees/wt/commondir": "/repo/.git/worktrees/wt/commondir",
-		"/repo/.git/worktrees/wt/gitdir": "/repo/.git/worktrees/wt/gitdir",
-	} {
-		if g, ok := m[target]; !ok || g.Source != src || !g.RO {
-			t.Errorf("%s: %+v", target, g)
-		}
-	}
-	rel := fullIn
-	rel.Git = GitLayout{DotGit: "/home/u/wt/.git", GitDir: "/home/u/repo/.git/worktrees/wt", CommonDir: "/home/u/repo/.git", Worktree: true,
-		InGitDir: "/repo/.git/worktrees/wt", InCommonDir: "/repo/.git"}
-	m = agentMounts(t, rel)
-	if g := m["/repo/.git"]; g.Source != "/home/u/repo/.git" || g.RO {
-		t.Errorf("relative worktree: common dir not at its in-container path: %v", m)
-	}
-	if g := m["/repo/.git/hooks"]; g.Source != "/home/u/repo/.git/hooks" || !g.RO {
-		t.Errorf("relative worktree hooks: %+v", g)
-	}
-}
 
-// Review I4: inside the sandbox the other worktrees' paths do not exist, so a prune would
-// delete their admin dirs from the shared common dir.
-func TestComposeWorktreeNoPrune(t *testing.T) {
-	b, _ := Compose(fullIn)
-	var doc composeDoc
-	yaml.Unmarshal(b, &doc)
-	env := doc.Services["agent"].Environment
-	if env["GIT_CONFIG_KEY_1"] != "gc.worktreePruneExpire" || env["GIT_CONFIG_VALUE_1"] != "never" || env["GIT_CONFIG_COUNT"] != "2" {
-		t.Errorf("env %v", env)
-	}
-}
 
-// Review I3: the agent-exec wrapper checks new harness files against the accepted baseline.
-func TestComposeAgentSeesBaseline(t *testing.T) {
-	if g := agentMounts(t, fullIn)["/etc/hac/baseline.json"]; g.Source != "/state/baseline.json" || !g.RO {
-		t.Fatalf("%+v", g)
-	}
-}
 
 func TestComposeGitConfigEnv(t *testing.T) {
 	for _, c := range []struct {
@@ -300,7 +254,7 @@ func TestComposeGitConfigEnv(t *testing.T) {
 		want []string
 	}{
 		{minimalIn, []string{"1", "core.hooksPath", incontainer.GitHooksDir}},
-		{fullIn, []string{"2", "core.hooksPath", incontainer.GitHooksDir, "gc.worktreePruneExpire", "never"}},
+		{fullIn, []string{"1", "core.hooksPath", incontainer.GitHooksDir}},
 	} {
 		b, _ := Compose(c.in)
 		var doc composeDoc
@@ -313,5 +267,97 @@ func TestComposeGitConfigEnv(t *testing.T) {
 		if strings.Join(got, " ") != strings.Join(c.want, " ") {
 			t.Errorf("got %v want %v", got, c.want)
 		}
+	}
+}
+
+type volDoc struct {
+	Type, Source, Target string
+	ReadOnly             bool `yaml:"read_only"`
+}
+
+func serviceVolumes(t *testing.T, in Inputs) (map[string][]volDoc, map[string]any) {
+	t.Helper()
+	b, _ := Compose(in)
+	var doc struct {
+		Services map[string]struct {
+			Volumes []volDoc `yaml:"volumes"`
+		} `yaml:"services"`
+		Volumes map[string]any `yaml:"volumes"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]volDoc{}
+	for k, v := range doc.Services {
+		out[k] = v.Volumes
+	}
+	return out, doc.Volumes
+}
+
+// Agent clone design: no container the agent can write to binds the host working copy.
+func TestComposeAgentNoHostWorkingCopy(t *testing.T) {
+	vols, _ := serviceVolumes(t, fullIn)
+	for svc, vs := range vols {
+		if svc != "agent" && !strings.HasPrefix(svc, "mcp-") || svc == HarnessService {
+			continue
+		}
+		for _, v := range vs {
+			if v.Type == "bind" && (v.Source == fullIn.Root || strings.HasPrefix(v.Target, "/workspace")) {
+				t.Errorf("%s binds %s → %s", svc, v.Source, v.Target)
+			}
+		}
+	}
+	var clone, host bool
+	for _, v := range vols["agent"] {
+		clone = clone || (v.Type == "volume" && v.Source == "workspace" && v.Target == "/workspace" && !v.ReadOnly)
+		host = host || (v.Type == "bind" && v.Source == "/repo/.git" && v.Target == "/host-repo" && v.ReadOnly)
+	}
+	if !clone || !host {
+		t.Fatalf("clone volume %v, host repo %v: %+v", clone, host, vols["agent"])
+	}
+	for _, v := range vols["mcp-db"] {
+		if v.Target == "/workspace" && (v.Type != "volume" || v.Source != "workspace" || !v.ReadOnly) {
+			t.Errorf("mcp-db workspace %+v", v)
+		}
+	}
+}
+
+func TestComposeCommandMCPUsesHostRepo(t *testing.T) {
+	vols, _ := serviceVolumes(t, fullIn)
+	found := false
+	for _, v := range vols["mcp-db"] {
+		if v.Source == "/wt/harness/tools" && v.Target == "/etc/hac/repo/harness/tools" && v.ReadOnly {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%+v", vols["mcp-db"])
+	}
+}
+
+func TestComposeHookFilesMounted(t *testing.T) {
+	vols, _ := serviceVolumes(t, fullIn)
+	for _, v := range vols["agent"] {
+		if v.Target == "/etc/hac/repo/harness/hooks/check.sh" && v.Source == "/wt/harness/hooks/check.sh" && v.ReadOnly {
+			return
+		}
+	}
+	t.Fatalf("%+v", vols["agent"])
+}
+
+func TestComposeHarnessServiceReadsHost(t *testing.T) {
+	vols, _ := serviceVolumes(t, fullIn)
+	for _, v := range vols[HarnessService] {
+		if v.Target == "/workspace" && v.Source == "/wt" && v.ReadOnly && v.Type == "bind" {
+			return
+		}
+	}
+	t.Fatalf("%+v", vols[HarnessService])
+}
+
+func TestComposeWorkspaceVolumeName(t *testing.T) {
+	_, top := serviceVolumes(t, minimalIn)
+	if w, _ := top["workspace"].(map[string]any); w["name"] != "hac-app-12345678-workspace" {
+		t.Fatalf("%v", top)
 	}
 }

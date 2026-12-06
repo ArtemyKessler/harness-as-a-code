@@ -388,23 +388,6 @@ func TestRequestsApplyRunsNoHooks(t *testing.T) {
 	}
 }
 
-// Final review C1: git files that differ from the accepted baseline stop apply.
-func TestRequestsApplyRefusesGitDrift(t *testing.T) {
-	r := newReqRig(t)
-	r.deps.CacheHome = t.TempDir()
-	p, err := pathsFor(r.dir, r.deps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.MkdirAll(p.state, 0o755)
-	os.WriteFile(filepath.Join(p.state, baselineFile), []byte(`{".git/config":"sha256:0000"}`), 0o644)
-	r.file(t, "20261206-aaaa0000", requests.Team, requests.ChangeSpec{Path: "harness.yaml", Content: egressYAML()})
-	code, out, e := r.run("requests", "apply", "20261206-aaaa0000")
-	if code != 1 || !strings.Contains(e, ".git/config") {
-		t.Fatalf("code %d: %s %s", code, out, e)
-	}
-}
-
 // Final review I2: the host does not trust the structure of a request file.
 func TestRequestsApplyRevalidatesForgedFile(t *testing.T) {
 	r := newReqRig(t)

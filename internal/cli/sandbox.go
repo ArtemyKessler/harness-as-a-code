@@ -179,14 +179,6 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	if err != nil {
 		return nil, err
 	}
-	// up writes .hac/ and .devcontainer/hac/ before compose starts, so they are always
-	// mounted; adding them here keeps the compose file identical on the first up and later.
-	for _, g := range []string{".hac", ".devcontainer"} {
-		if !slices.Contains(scan.Mounts, g) {
-			scan.Mounts = append(scan.Mounts, g)
-		}
-	}
-	slices.Sort(scan.Mounts)
 	hostFS := os.DirFS("/")
 	gl, err := sandbox.ReadGitLayout(hostFS, filepath.ToSlash(p.root))
 	if err != nil {
@@ -202,14 +194,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 			return nil, err
 		}
 	}
-	gb, err := sandbox.GitBaseline(hostFS, gl)
-	if err != nil {
-		return nil, err
-	}
 	pr.baseline = scan.Baseline
-	for k, v := range gb {
-		pr.baseline[k] = v
-	}
 
 	files, snap, err := build(r, fsys, l)
 	if err != nil {
@@ -253,7 +238,9 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 			mi.From, mi.Command = ref, cmd
 		} else {
 			svc.Command = true
-			mi.From, mi.Command = base, []string{render.WorkspacePath(path.Clean(m.Command))}
+			cmd := path.Clean(m.Command)
+			svc.HostFiles = []string{hostFileOf(cmd)}
+			mi.From, mi.Command = base, []string{render.HostRepoPath(cmd)}
 		}
 		df, err := sandbox.MCPDockerfile(mi)
 		if err != nil {
@@ -275,7 +262,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	compose, err := sandbox.Compose(sandbox.Inputs{
 		Project: p.project, Root: p.root, StateDir: p.state, RenderDir: p.render,
 		Components: comps, AgentImage: sandbox.ImageTag("hac-agent-"+p.project, agentDF), MCPs: mcps,
-		Mounts: scan.Mounts, Git: gl, Volumes: e.Volumes, Agents: agentNames,
+		HostFiles: hookHostFiles(e.Hooks), Git: gl, Volumes: e.Volumes, Agents: agentNames,
 		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
 		LockHash: sha(pr.lockBytes), LocalHash: localHash(p.root), AgentVersions: agentVersions,
 	})
@@ -285,6 +272,28 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	pr.gen[".hac/compose.yaml"] = compose
 	pr.gen[".devcontainer/hac/devcontainer.json"] = sandbox.Devcontainer(p.project)
 	return pr, nil
+}
+
+// hostFileOf is what a command MCP needs from the host repository: the command's
+// directory, or the command itself when it sits at the repository root.
+func hostFileOf(cmd string) string {
+	if d := path.Dir(cmd); d != "." {
+		return d
+	}
+	return cmd
+}
+
+// hookHostFiles lists the pre_tool hook scripts, sorted and deduplicated: they run
+// from the read-only host copy under render.HostRepo, never from the agent's clone.
+func hookHostFiles(h spec.Hooks) []string {
+	var out []string
+	for _, r := range h.PreTool {
+		if r.Run != "" {
+			out = append(out, path.Clean(r.Run))
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // localHash is the sha256 of harness.local.yaml, "" when there is none.
