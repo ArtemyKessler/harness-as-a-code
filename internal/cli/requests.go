@@ -397,8 +397,7 @@ type repoGit struct {
 }
 
 // openRepoGit refuses a repository whose git layout points git elsewhere (a commondir file
-// where none belongs) or whose git files differ from the baseline the human accepted at the
-// last hac up.
+// where none belongs). Its git runs no hooks and no fsmonitor.
 func openRepoGit(dir string, d Deps) (*repoGit, error) {
 	p, err := pathsFor(dir, d)
 	if err != nil {

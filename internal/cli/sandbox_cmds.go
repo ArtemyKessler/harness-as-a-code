@@ -208,7 +208,9 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 				return exitError{ExitViolations}
 			}
 			remindPending(*dir, stderr)
-			return execIn(c.Context(), p, append([]string{"--user", "agent", "agent", bin}, args[1:]...)...)
+			err = execIn(c.Context(), p, append([]string{"--user", "agent", "agent", bin}, args[1:]...)...)
+			autoFetch(c.Context(), *dir, d, stdout, stderr)
+			return err
 		},
 	})
 
@@ -238,13 +240,37 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 		},
 	})
 
-	var volumes bool
+	var volumes, force bool
 	down := &cobra.Command{
 		Use: "down", Short: "Stop the sandbox (named volumes are kept unless --volumes)",
 		RunE: func(c *cobra.Command, _ []string) error {
 			p, err := pathsFor(*dir, d)
 			if err != nil {
 				return err
+			}
+			running := agentRunning(c.Context(), d, p)
+			if volumes && !force {
+				// the clone volume holds the agent's work: bring its branches home and refuse
+				// to destroy what a bundle cannot carry
+				if err := fetchAgent(c.Context(), *dir, d, stdout, stderr); err != nil {
+					fmt.Fprintf(stdout, "hac down --volumes: could not fetch the agent's branches: %v\n", err)
+					fmt.Fprintln(stdout, "the volumes hold the agent's clone; run hac down --volumes --force to remove them anyway")
+					return exitError{1}
+				}
+				why, err := unsavedWork(c.Context(), d, p, running)
+				if err != nil {
+					return fmt.Errorf("check the agent's clone: %w", err)
+				}
+				if len(why) > 0 {
+					fmt.Fprintln(stdout, "hac down --volumes would destroy work in the agent's clone:")
+					for _, w := range why {
+						fmt.Fprintln(stdout, "  "+w)
+					}
+					fmt.Fprintln(stdout, "commit it to a branch in the sandbox and run hac fetch, or run hac down --volumes --force")
+					return exitError{1}
+				}
+			} else if running {
+				autoFetch(c.Context(), *dir, d, stdout, stderr)
 			}
 			args := []string{"down"}
 			if volumes {
@@ -261,6 +287,7 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 			return nil
 		},
 	}
-	down.Flags().BoolVar(&volumes, "volumes", false, "also remove the sandbox's named volumes")
+	down.Flags().BoolVar(&volumes, "volumes", false, "also remove the sandbox's named volumes, the agent's clone included")
+	down.Flags().BoolVar(&force, "force", false, "with --volumes: skip the check for unsaved work in the agent's clone")
 	root.AddCommand(down)
 }

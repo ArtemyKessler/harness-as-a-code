@@ -29,13 +29,22 @@ type fakeDocker struct {
 	code   int    // exit code of exec'd commands
 	server string // docker server version ("" → 29.0.0)
 	onRun  func(cmd string)
+	// runIO answers a Run itself when it returns handled (fetch tests stream a real bundle)
+	runIO func(cmd string, st docker.IO) (handled bool, err error)
+	// out answers an Output itself when ok
+	out func(cmd string) (b []byte, ok bool, err error)
 }
 
-func (f *fakeDocker) Run(_ context.Context, _ docker.IO, args ...string) error {
+func (f *fakeDocker) Run(_ context.Context, st docker.IO, args ...string) error {
 	c := strings.Join(args, " ")
 	f.calls = append(f.calls, c)
 	if f.onRun != nil {
 		f.onRun(c)
+	}
+	if f.runIO != nil {
+		if handled, err := f.runIO(c, st); handled {
+			return err
+		}
 	}
 	if f.failOn != "" && strings.Contains(c, f.failOn) {
 		return fmt.Errorf("docker failed: %s", f.failOn)
@@ -49,6 +58,11 @@ func (f *fakeDocker) Run(_ context.Context, _ docker.IO, args ...string) error {
 func (f *fakeDocker) Output(_ context.Context, args ...string) ([]byte, error) {
 	c := strings.Join(args, " ")
 	f.calls = append(f.calls, c)
+	if f.out != nil {
+		if b, ok, err := f.out(c); ok {
+			return b, err
+		}
+	}
 	switch {
 	case strings.HasPrefix(c, "version"):
 		if f.server == "" {
@@ -480,7 +494,7 @@ func TestDownRemovesSSHEntry(t *testing.T) {
 	s := upped(t)
 	abs, _ := filepath.Abs(s.dir)
 	entry := sshEntryPath(s.deps, sandbox.ProjectName(abs))
-	if code, _, e := s.run("down", "--volumes"); code != 0 {
+	if code, _, e := s.run("down", "--volumes", "--force"); code != 0 {
 		t.Fatal(e)
 	}
 	if !s.dock.called("down --volumes") {
