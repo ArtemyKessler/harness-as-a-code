@@ -17,6 +17,7 @@ import (
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/requests"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/sandbox"
 )
 
@@ -183,8 +184,8 @@ func TestUpHappyPath(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(s.state, "pki", "ca.key")); st.Mode().Perm() != 0o600 {
 		t.Fatal("CA key must be 0600")
 	}
-	if st, _ := os.Stat(filepath.Join(s.state, "pki", "leaves", "registry.npmjs.org.key")); st.Mode().Perm() != 0o644 {
-		t.Fatal("leaf key must be readable by the envoy user")
+	if st, _ := os.Stat(filepath.Join(s.state, "pki", "leaves", "registry.npmjs.org.key")); st.Mode().Perm() != 0o600 {
+		t.Fatal("leaf key must be 0600: the envoy runs as the host user")
 	}
 	cfg, _ := os.ReadFile(filepath.Join(s.deps.Home, ".ssh", "config"))
 	if !strings.HasPrefix(string(cfg), "Include ~/.config/hac/ssh/config.d/*\n") {
@@ -354,6 +355,7 @@ const psHealthy = `{"Service":"agent","State":"running","Health":"healthy"}
 {"Service":"mcp-tool","State":"running","Health":"healthy"}
 {"Service":"egress-mcp-tool","State":"running","Health":""}
 {"Service":"ssh-relay","State":"running","Health":""}
+{"Service":"mcp-harness","State":"running","Health":"healthy"}
 `
 
 func upped(t *testing.T) *sbx {
@@ -638,5 +640,66 @@ func TestUpWritesBaselineBeforeStart(t *testing.T) {
 	}
 	if code, _, e := s.run("up"); code != 0 || !seen {
 		t.Fatalf("code %d, baseline present at start: %v %s", code, seen, e)
+	}
+}
+
+func TestUpCreatesRequestsAndLogsDirs(t *testing.T) {
+	s := newSbx(t, nil)
+	var seen bool
+	s.dock.onRun = func(c string) {
+		if strings.Contains(c, " up ") {
+			_, e1 := os.Stat(filepath.Join(s.dir, ".hac", "requests"))
+			_, e2 := os.Stat(filepath.Join(s.dir, ".hac", "logs", "proxy"))
+			seen = e1 == nil && e2 == nil
+		}
+	}
+	if code, out, e := s.run("up"); code != 0 {
+		t.Fatalf("up: %s %s", out, e)
+	}
+	if !seen {
+		t.Fatal(".hac/requests and .hac/logs/proxy must exist before compose up")
+	}
+	b, _ := os.ReadFile(filepath.Join(s.dir, ".hac", "compose.yaml"))
+	if !strings.Contains(string(b), "mcp-harness:") || !strings.Contains(string(b), "HAC_LOCK_HASH: sha256:") ||
+		!strings.Contains(string(b), "HAC_AGENTS: claude-code@") {
+		t.Fatalf("compose:\n%s", b)
+	}
+}
+
+func TestDriftHarnessServiceDown(t *testing.T) {
+	s := upped(t)
+	s.dock.ps = strings.Replace(psHealthy, `{"Service":"mcp-harness","State":"running","Health":"healthy"}`+"\n", "", 1)
+	if code, out, _ := s.run("drift"); code != 1 || !strings.Contains(out, "sandbox mcp-harness: not running") {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
+func TestPKILeafKeys0600(t *testing.T) {
+	s := upped(t)
+	keys, _ := filepath.Glob(filepath.Join(s.state, "pki", "leaves", "*.key"))
+	if len(keys) == 0 {
+		t.Fatal("no leaf keys")
+	}
+	for _, k := range keys {
+		if fi, _ := os.Stat(k); fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode %v", k, fi.Mode().Perm())
+		}
+	}
+}
+
+func TestUpPrintsPendingRequests(t *testing.T) {
+	s := newSbx(t, nil)
+	q := &requests.Request{ID: "20261206-aaaa0000", Title: "t", Layer: requests.Team, FiledAt: time.Now()}
+	os.MkdirAll(filepath.Join(s.dir, ".hac", "requests"), 0o755)
+	if err := (requests.Store{Dir: filepath.Join(s.dir, ".hac", "requests")}).Create(q); err != nil {
+		t.Fatal(err)
+	}
+	code, out, e := s.run("up")
+	if code != 0 || !strings.Contains(out+e, "1 pending harness change requests: hac requests") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	s.dock.ps = psHealthy
+	if _, out, e := s.run("run", "claude-code"); !strings.Contains(out+e, "1 pending harness change requests") {
+		t.Fatalf("run: %s %s", out, e)
 	}
 }

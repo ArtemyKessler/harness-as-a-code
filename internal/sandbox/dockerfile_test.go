@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,5 +91,17 @@ func TestAgentBaseToolsCheck(t *testing.T) {
 	}
 	if err := run(); err != nil {
 		t.Fatalf("check failed with all tools present: %v", err)
+	}
+}
+
+func TestAgentDockerfileGitHooks(t *testing.T) {
+	df := string(AgentDockerfile(AgentImage{Base: "b", Runtime: "r", UID: 1000, GID: 1000}))
+	for _, h := range incontainer.GitHookNames {
+		if !strings.Contains(df, " "+h) {
+			t.Errorf("git hook %s missing", h)
+		}
+	}
+	if !strings.Contains(df, incontainer.GitHooksDir) || !strings.Contains(df, "hac git-hook") {
+		t.Error(df)
 	}
 }

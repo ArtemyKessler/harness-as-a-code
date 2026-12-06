@@ -4,6 +4,10 @@
       "type": "http",
       "url": "http://mcp-github:8080/mcp"
     },
+    "harness": {
+      "type": "http",
+      "url": "http://mcp-harness:8080/mcp"
+    },
     "scratch": {
       "type": "http",
       "url": "http://mcp-scratch:8080/mcp"

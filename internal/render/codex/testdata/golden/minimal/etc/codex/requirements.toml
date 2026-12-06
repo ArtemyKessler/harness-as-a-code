@@ -6,5 +6,8 @@ allowed_sandbox_modes = ['danger-full-access']
 memories = false
 
 [mcp_servers]
+[mcp_servers.harness]
+identity = {url = 'http://mcp-harness:8080/mcp'}
+
 [rules]
 prefix_rules = []

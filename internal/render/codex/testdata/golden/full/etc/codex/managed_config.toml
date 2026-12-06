@@ -14,5 +14,8 @@ HAC_SANDBOX = '1'
 [mcp_servers.github]
 url = 'http://mcp-github:8080/mcp'
 
+[mcp_servers.harness]
+url = 'http://mcp-harness:8080/mcp'
+
 [mcp_servers.postgres]
 url = 'http://mcp-postgres:8080/mcp'

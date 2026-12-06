@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/version"
+
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render/claudecode"
@@ -32,9 +34,17 @@ type Inputs struct {
 	Volumes                            []string // "node_modules" → /workspace/node_modules, "~/.cache" → /home/agent/.cache
 	Agents                             []string // installed agents, for the rendered config mounts
 	GitName, GitEmail                  string
-	Registries                         bool // mount the sandbox CA (agent) and leaves (egress-agent)
-	UID, GID                           int  // host user: the agent image is built with it; MCPs run as it (their secrets are its files)
+	Registries                         bool              // mount the sandbox CA (agent) and leaves (egress-agent)
+	UID, GID                           int               // host user: the agent image is built with it; MCPs and Envoys run as it
+	LockHash, LocalHash                string            // "sha256:<hex>" of harness.lock and harness.local.yaml ("" when absent)
+	AgentVersions                      map[string]string // agent → locked version (HAC_AGENTS, commit trailers)
 }
+
+// HarnessService is the built-in harness MCP and audit journal (plan 4).
+const HarnessService = "mcp-harness"
+
+// AuditURL is where hooks and the agent wrapper post journal events.
+const AuditURL = "http://" + HarnessService + ":8080/audit"
 
 // AgentConfigMounts are the rendered paths each agent reads, mounted read-only (plan 1 contract).
 var AgentConfigMounts = map[string][]string{
@@ -121,9 +131,10 @@ func workspaceMounts(in Inputs, ro bool) []any {
 }
 
 func envoyService(in Inputs, name, config string, nets m, extra []any) m {
-	vols := append([]any{bind(path.Join(in.Root, ".hac", "envoy", config), "/etc/envoy/envoy.yaml", true)}, extra...)
+	vols := append([]any{bind(path.Join(in.Root, ".hac", "envoy", config), "/etc/envoy/envoy.yaml", true),
+		bind(path.Join(in.Root, ".hac", "logs", "proxy"), ProxyLogDir, false)}, extra...)
 	return with(m{
-		"image": EnvoyImage, "user": "101:101", "read_only": true, "tmpfs": []any{"/tmp"},
+		"image": EnvoyImage, "user": fmt.Sprintf("%d:%d", in.UID, in.GID), "read_only": true, "tmpfs": []any{"/tmp"},
 		"command": []any{"-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"},
 		"volumes": vols, "networks": nets, "restart": "unless-stopped",
 		"labels": m{"dev.hac.project": in.Project, "dev.hac.role": "egress"},
@@ -174,7 +185,9 @@ func Compose(in Inputs) ([]byte, error) {
 	if len(in.Components[0].TCP()) > 0 {
 		agentNets["agent-tcp"] = m{}
 	}
-	var mcpHosts []string
+	internal("link-harness")
+	agentNets["link-harness"] = m{}
+	mcpHosts := []string{HarnessService}
 	for _, s := range in.MCPs {
 		internal("link-" + s.Name)
 		agentNets["link-"+s.Name] = m{}
@@ -182,9 +195,18 @@ func Compose(in Inputs) ([]byte, error) {
 	}
 	env := proxyEnv("agent", mcpHosts)
 	env["HAC_SANDBOX"], env["HAC_PROJECT"] = "1", in.Project
+	env["HAC_LOCK_HASH"], env["HAC_LOCAL_HASH"], env["HAC_AUDIT_URL"] = in.LockHash, in.LocalHash, AuditURL
+	var pins []string
+	for _, a := range sortedAgents(in.AgentVersions) {
+		pins = append(pins, a+"@"+in.AgentVersions[a])
+	}
+	env["HAC_AGENTS"] = strings.Join(pins, ",")
+	// every git hook goes through the dispatcher, which runs the repository's own hook and adds
+	// the Harness-* trailers to agent commits; env config outranks the repository's core.hooksPath
+	env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "core.hooksPath", incontainer.GitHooksDir
 	if in.Git.Worktree {
 		// the other worktrees' paths do not exist in the sandbox: never prune them (review I4)
-		env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"] = "1", "gc.worktreePruneExpire", "never"
+		env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"] = "2", "gc.worktreePruneExpire", "never"
 	}
 	env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_NAME"] = in.GitName, in.GitName
 	env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"] = in.GitEmail, in.GitEmail
@@ -262,5 +284,33 @@ func Compose(in Inputs) ([]byte, error) {
 		svcDef["user"] = fmt.Sprintf("%d:%d", in.UID, in.GID)
 		services[svc] = with(svcDef, nil)
 	}
+	services[HarnessService] = harnessService(in)
 	return marshal(m{"name": in.Project, "services": services, "networks": networks, "volumes": topVols}), nil
+}
+
+// harnessService is the only writer of .hac/requests and .hac/logs: it files change
+// requests (MCP) and appends journal events; it has no route outside the sandbox.
+func harnessService(in Inputs) m {
+	vols := append(workspaceMounts(in, true),
+		bind(path.Join(in.Root, ".hac", "requests"), "/requests", false),
+		bind(path.Join(in.Root, ".hac", "logs"), "/logs", false))
+	return with(m{
+		"image": version.RuntimeImage, "user": fmt.Sprintf("%d:%d", in.UID, in.GID),
+		"command": []any{"/hac/hac", "harness-server", "--listen", ":8080", "--requests", "/requests",
+			"--logs", "/logs", "--workspace", render.Workspace},
+		"read_only": true, "tmpfs": []any{"/tmp"}, "restart": "unless-stopped",
+		"networks": m{"link-harness": m{}}, "volumes": vols,
+		"environment": m{"HAC_PROJECT": in.Project, "HAC_LOCK_HASH": in.LockHash, "HAC_LOCAL_HASH": in.LocalHash},
+		"healthcheck": m{"test": []any{"CMD", "/hac/hac", "probe", "http://127.0.0.1:8080/healthz"}, "interval": "5s", "timeout": "3s", "retries": 30},
+		"labels":      m{"dev.hac.project": in.Project, "dev.hac.role": "harness"},
+	}, nil)
+}
+
+func sortedAgents(mp map[string]string) []string {
+	out := make([]string, 0, len(mp))
+	for k := range mp {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
 }

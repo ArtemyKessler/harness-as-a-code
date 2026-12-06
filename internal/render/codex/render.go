@@ -17,7 +17,7 @@ const (
 	SystemDir  = "/etc/codex"
 	SkillsDir  = SystemDir + "/skills"
 	AgentsMD   = render.AgentHome + "/.codex/AGENTS.md"
-	ProtectCmd = "/usr/local/lib/hac/protect-paths" // shipped by the compose backend (plan 3)
+	ProtectCmd = render.ProtectCmd // shipped by the compose backend (plan 3)
 )
 
 type mcpServer struct {
@@ -98,10 +98,8 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 	if e.Autonomy == "prompt" {
 		cfg.ApprovalPolicy, cfg.SandboxMode = "on-request", "workspace-write"
 	}
+	cfg.MCPServers = map[string]mcpServer{render.HarnessMCP: {URL: render.MCPURL(render.HarnessMCP)}}
 	for name := range e.MCP {
-		if cfg.MCPServers == nil {
-			cfg.MCPServers = map[string]mcpServer{}
-		}
 		cfg.MCPServers[name] = mcpServer{URL: render.MCPURL(name)}
 	}
 	var buf bytes.Buffer
@@ -118,7 +116,7 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		AllowedApprovalPolicies: []string{cfg.ApprovalPolicy},
 		AllowedSandboxModes:     []string{cfg.SandboxMode},
 		Features:                map[string]bool{"memories": false},
-		MCPServers:              map[string]reqMCP{},
+		MCPServers:              map[string]reqMCP{render.HarnessMCP: {Identity: map[string]string{"url": render.MCPURL(render.HarnessMCP)}}},
 	}
 	for name := range e.MCP {
 		req.MCPServers[name] = reqMCP{Identity: map[string]string{"url": render.MCPURL(name)}}
@@ -151,11 +149,14 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 	}
 	out[SystemDir+"/requirements.toml"] = rb.Bytes()
 
-	pre := []hookGroup{{Matcher: "apply_patch|Edit|Write", Hooks: []hookCmd{{Type: "command", Command: ProtectCmd}}}}
+	audit := []hookCmd{{Type: "command", Command: render.AuditCmd}}
+	pre := []hookGroup{{Matcher: "apply_patch|Edit|Write", Hooks: []hookCmd{{Type: "command", Command: ProtectCmd}}},
+		{Matcher: "*", Hooks: audit}}
 	for _, h := range e.Hooks.PreTool {
 		pre = append(pre, hookGroup{Matcher: h.Match, Hooks: []hookCmd{{Type: "command", Command: render.WorkspacePath(h.Run)}}})
 	}
-	out[SystemDir+"/hooks.json"] = render.JSON(map[string]any{"hooks": map[string]any{"PreToolUse": pre}})
+	out[SystemDir+"/hooks.json"] = render.JSON(map[string]any{"hooks": map[string]any{"PreToolUse": pre,
+		"SessionEnd": []hookGroup{{Matcher: "*", Hooks: audit}}}})
 
 	instr, err := render.Instructions(r, fsys)
 	if err != nil {

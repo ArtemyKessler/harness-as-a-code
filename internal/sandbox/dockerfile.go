@@ -70,6 +70,9 @@ func AgentDockerfile(in AgentImage) []byte {
 		w("; \\\n    printf '#!/bin/sh\\nexec /usr/local/lib/hac/hac agent-exec %s \"$@\"\\n' > \"$bin/%s\"; chmod 0755 \"$bin/%s\"", a.Agent, bin, bin)
 	}
 	w("\n")
+	w("RUN set -e; mkdir -p %s; for h in %s; do \\\n", incontainer.GitHooksDir, strings.Join(incontainer.GitHookNames, " "))
+	w("      printf '#!/bin/sh\\nexec /usr/local/lib/hac/hac git-hook %%s \"$@\"\\n' \"$h\" > %s/\"$h\"; chmod 0755 %s/\"$h\"; done\n",
+		incontainer.GitHooksDir, incontainer.GitHooksDir)
 	w("RUN set -e; getent group %[2]d >/dev/null || groupadd -g %[2]d agent; \\\n", in.UID, in.GID)
 	w("    if old=\"$(getent passwd %[1]d | cut -d: -f1)\" && [ -n \"$old\" ]; then \\\n", in.UID)
 	w("      [ \"$old\" = agent ] || usermod -l agent -d /home/agent -m \"$old\"; usermod -g %[2]d -s /bin/bash agent; \\\n", in.UID, in.GID)

@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
@@ -281,7 +282,7 @@ func TestComposeWorktreeNoPrune(t *testing.T) {
 	var doc composeDoc
 	yaml.Unmarshal(b, &doc)
 	env := doc.Services["agent"].Environment
-	if env["GIT_CONFIG_KEY_0"] != "gc.worktreePruneExpire" || env["GIT_CONFIG_VALUE_0"] != "never" || env["GIT_CONFIG_COUNT"] != "1" {
+	if env["GIT_CONFIG_KEY_1"] != "gc.worktreePruneExpire" || env["GIT_CONFIG_VALUE_1"] != "never" || env["GIT_CONFIG_COUNT"] != "2" {
 		t.Errorf("env %v", env)
 	}
 }
@@ -290,5 +291,27 @@ func TestComposeWorktreeNoPrune(t *testing.T) {
 func TestComposeAgentSeesBaseline(t *testing.T) {
 	if g := agentMounts(t, fullIn)["/etc/hac/baseline.json"]; g.Source != "/state/baseline.json" || !g.RO {
 		t.Fatalf("%+v", g)
+	}
+}
+
+func TestComposeGitConfigEnv(t *testing.T) {
+	for _, c := range []struct {
+		in   Inputs
+		want []string
+	}{
+		{minimalIn, []string{"1", "core.hooksPath", incontainer.GitHooksDir}},
+		{fullIn, []string{"2", "core.hooksPath", incontainer.GitHooksDir, "gc.worktreePruneExpire", "never"}},
+	} {
+		b, _ := Compose(c.in)
+		var doc composeDoc
+		yaml.Unmarshal(b, &doc)
+		env := doc.Services["agent"].Environment
+		got := []string{env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]}
+		if len(c.want) == 5 {
+			got = append(got, env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"])
+		}
+		if strings.Join(got, " ") != strings.Join(c.want, " ") {
+			t.Errorf("got %v want %v", got, c.want)
+		}
 	}
 }

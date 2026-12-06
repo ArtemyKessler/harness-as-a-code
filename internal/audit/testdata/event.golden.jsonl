@@ -1,0 +1,1 @@
+{"timeUnixNano":"1796464800000000005","severityText":"WARN","body":"denied","attributes":{"hac.event":"tool.denied","hac.path":"harness.yaml","hac.source":"sandbox"},"resource":{"hac.local_hash":"none","hac.lock_hash":"sha256:aa","hac.project":"demo","service.name":"hac"}}

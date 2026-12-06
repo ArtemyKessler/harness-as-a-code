@@ -40,12 +40,26 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
                                     service: mcp-db
+                                    start_time: '%START_TIME%'
                                     upstream: '%UPSTREAM_HOST%'
+                        - name: envoy.access_loggers.file
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY):256%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: mcp-db
+                                    start_time: '%START_TIME%'
+                                    upstream: '%UPSTREAM_HOST%'
+                            path: /var/log/hac/egress-mcp-db.jsonl
                     http_filters:
                         - name: envoy.filters.http.dynamic_forward_proxy
                           typed_config:
@@ -60,7 +74,8 @@ static_resources:
                         mappers:
                             - body_format_override:
                                 text_format: |
-                                    hac: %REQ(:AUTHORITY)% is not in the egress allowlist of mcp-db
+                                    hac: %REQ(:AUTHORITY):256% is not in the egress allowlist of mcp-db
+                                    to request access, call the harness MCP tool request_change
                               filter:
                                 and_filter:
                                     filters:
@@ -133,12 +148,26 @@ static_resources:
                             '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                             log_format:
                                 json_format:
-                                    authority: '%REQ(:AUTHORITY)%'
+                                    authority: '%REQ(:AUTHORITY):256%'
                                     code: '%RESPONSE_CODE%'
                                     flags: '%RESPONSE_FLAGS%'
                                     method: '%REQ(:METHOD)%'
                                     service: mcp-db
+                                    start_time: '%START_TIME%'
                                     upstream: '%UPSTREAM_HOST%'
+                        - name: envoy.access_loggers.file
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                            log_format:
+                                json_format:
+                                    authority: '%REQ(:AUTHORITY):256%'
+                                    code: '%RESPONSE_CODE%'
+                                    flags: '%RESPONSE_FLAGS%'
+                                    method: '%REQ(:METHOD)%'
+                                    service: mcp-db
+                                    start_time: '%START_TIME%'
+                                    upstream: '%UPSTREAM_HOST%'
+                            path: /var/log/hac/egress-mcp-db.jsonl
                     cluster: tcp-db.internal-5432
                     stat_prefix: tcp-db.internal-5432
           name: tcp-db.internal-5432

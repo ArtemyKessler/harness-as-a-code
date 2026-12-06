@@ -177,3 +177,15 @@ func TestGitBaselineLinks(t *testing.T) {
 		}
 	}
 }
+
+// Final review C1: in a worktree, a commondir planted in the (writable) common dir
+// redirects host git in the main working copy, so it is recorded too.
+func TestGitBaselineWorktreeCommonCommondir(t *testing.T) {
+	wt := fstest.MapFS{"wt/.git": {Data: []byte("gitdir: /repo/.git/worktrees/w1\n")},
+		"repo/.git/worktrees/w1/commondir": {Data: []byte("../..\n")}, "repo/.git/commondir": {Data: []byte("/evil\n")}}
+	g, _ := ReadGitLayout(wt, "/wt")
+	b, _ := GitBaseline(wt, g)
+	if !strings.HasPrefix(b[".git/common/commondir"], "sha256:") {
+		t.Errorf("commondir in the common dir not recorded: %v", b)
+	}
+}

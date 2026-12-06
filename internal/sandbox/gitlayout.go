@@ -82,6 +82,9 @@ func GitBaseline(rootFS fs.FS, g GitLayout) (Baseline, error) {
 		_ = add(g.DotGit, ".git")
 		_ = add(path.Join(g.GitDir, "commondir"), ".git/worktree/commondir")
 		_ = add(path.Join(g.GitDir, "gitdir"), ".git/worktree/gitdir")
+		// the common dir is writable in the sandbox; a commondir there redirects host git
+		// in the main working copy (final review C1)
+		_ = add(path.Join(g.CommonDir, "commondir"), ".git/common/commondir")
 	} else {
 		_ = add(path.Join(g.GitDir, "commondir"), ".git/commondir")
 	}

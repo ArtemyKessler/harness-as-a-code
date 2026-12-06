@@ -9,6 +9,9 @@ memories = false
 [mcp_servers.github]
 identity = {url = 'http://mcp-github:8080/mcp'}
 
+[mcp_servers.harness]
+identity = {url = 'http://mcp-harness:8080/mcp'}
+
 [mcp_servers.postgres]
 identity = {url = 'http://mcp-postgres:8080/mcp'}
 

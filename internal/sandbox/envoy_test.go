@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -139,5 +140,15 @@ func TestEnvoyPlainHTTPRefused(t *testing.T) {
 	if dig(f[0], "status_code_filter", "comparison", "value", "default_value") != 403 ||
 		dig(f[1], "header_filter", "header", "string_match", "exact") != "CONNECT" {
 		t.Fatalf("403 body mapper must apply to refused CONNECT only: %v", f)
+	}
+}
+
+// Final review I5: the agent controls the authority; logs and 403 bodies cap it.
+func TestEnvoyAuthorityCapped(t *testing.T) {
+	for _, b := range [][]byte{Envoy(agentComp), Envoy(mcpComp)} {
+		s := string(b)
+		if strings.Contains(s, "%REQ(:AUTHORITY)%") || !strings.Contains(s, "%REQ(:AUTHORITY):256%") {
+			t.Fatalf("uncapped authority:\n%s", s)
+		}
 	}
 }

@@ -248,8 +248,10 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	upCmd.Flags().BoolVar(&o.accept, "accept-changes", false, "accept harness path changes made since the last hac up")
 	root.AddCommand(upCmd)
 	addSandboxCommands(root, &dir, d, stdout, stderr)
+	addRequests(root, &dir, d, stdout, stderr)
+	addLogs(root, &dir, d, stdout, stderr)
 
-	addInContainer(root, stderr)
+	addInContainer(root, stdout, stderr)
 	addInContainerUnix(root, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
@@ -271,18 +273,10 @@ func resolve(dir string) (*spec.Resolved, fs.FS, []spec.Violation, error) {
 		return nil, nil, nil, err
 	}
 	fsys := root.FS()
-	team, err := spec.Load(fsys, "harness.yaml")
+	r, vs, err := policy.Resolve(fsys)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var local *spec.LoadResult
-	if _, err := fs.Stat(fsys, "harness.local.yaml"); err == nil {
-		if local, err = spec.Load(fsys, "harness.local.yaml"); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	r, vs := spec.Merge(team, local)
-	vs = append(vs, policy.Check(r, fsys)...)
 	return r, fsys, vs, nil
 }
 
