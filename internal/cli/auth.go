@@ -325,4 +325,3 @@ func statusLine(e spec.Harness, agent string, ch spec.AuthChoice, st AuthState, 
 	}
 	return line
 }
-
