@@ -567,7 +567,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 			return step("pki", err)
 		}
 	}
-	if err := writeSecrets(p, d, e, stdout); err != nil {
+	if err := writeSecrets(ctx, p, d, e, stdout); err != nil {
 		return err
 	}
 	pub, err := ensureSSHKey(p)
@@ -706,51 +706,6 @@ func ensurePKI(p sandboxPaths, d Deps, hosts []string) error {
 		}
 		if err := os.Chmod(full, mode); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-// writeSecrets materializes each MCP's declared secrets from its personal-layer source.
-func writeSecrets(p sandboxPaths, d Deps, e spec.Harness, stdout io.Writer) error {
-	root := filepath.Join(p.state, "secrets")
-	if err := os.RemoveAll(root); err != nil {
-		return step("secrets", err)
-	}
-	for _, name := range sortedKeys(e.MCP) {
-		for _, sec := range e.MCP[name].Secrets {
-			src, ok := e.Secrets[sec]
-			if !ok || (src.Env == "" && src.File == "") {
-				return violation(stdout, "secrets.missing", "mcp."+name+".secrets",
-					fmt.Sprintf("mcp %s: secret %s has no source in harness.local.yaml", name, sec))
-			}
-			var val string
-			if src.Env != "" {
-				val = d.Getenv(src.Env)
-			} else {
-				f := src.File
-				if rest, ok := strings.CutPrefix(f, "~/"); ok {
-					f = filepath.Join(d.Home, rest)
-				}
-				b, err := os.ReadFile(f)
-				if err != nil {
-					return step("secrets", fmt.Errorf("mcp %s: secret %s: %w", name, sec, err))
-				}
-				val = strings.TrimRight(string(b), "\n")
-			}
-			if val == "" {
-				return violation(stdout, "secrets.missing", "mcp."+name+".secrets", fmt.Sprintf("mcp %s: secret %s is empty", name, sec))
-			}
-			dir := filepath.Join(root, name)
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return step("secrets", err)
-			}
-			if err := os.Chmod(dir, 0o700); err != nil {
-				return step("secrets", err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, sec), []byte(val), 0o600); err != nil {
-				return step("secrets", err)
-			}
 		}
 	}
 	return nil
