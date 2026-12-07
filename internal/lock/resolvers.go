@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
 // Resolvers reach the network or git. Generate depends only on this interface.
@@ -12,6 +14,8 @@ type Resolvers struct {
 	Versions func(pkg string) ([]string, error)                       // all published versions of a package
 	Digest   func(ref string) (string, error)                         // "sha256:<hex>" for repo:tag
 	Git      func(url, ref string) (commit, sha256 string, err error) // content hash from git objects
+	// Package resolves a package MCP to an exact version and its lockfiles (LockFiles, by base name).
+	Package func(p spec.Package) (version string, files map[string][]byte, err error)
 }
 
 // AgentPackages maps agent keys to their npm packages.

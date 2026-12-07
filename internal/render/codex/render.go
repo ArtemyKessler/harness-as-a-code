@@ -35,6 +35,7 @@ type config struct {
 	ForcedLoginMethod        string               `toml:"forced_login_method"`
 	ForcedChatGPTWorkspaceID string               `toml:"forced_chatgpt_workspace_id,omitempty"`
 	CLIAuthCredentialsStore  string               `toml:"cli_auth_credentials_store"`
+	MCPOAuthCredentialsStore string               `toml:"mcp_oauth_credentials_store"` // tokens of remote OAuth MCPs, in the login volume
 	MCPServers               map[string]mcpServer `toml:"mcp_servers,omitempty"`
 }
 
@@ -103,6 +104,7 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		ForcedLoginMethod:        "chatgpt",
 		ForcedChatGPTWorkspaceID: e.AuthPolicy[Agent].Workspace,
 		CLIAuthCredentialsStore:  "file",
+		MCPOAuthCredentialsStore: "file",
 	}
 	if auth.Effective(e)[Agent].Method == auth.APIKey {
 		cfg.ForcedLoginMethod = "api"
@@ -111,8 +113,8 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		cfg.ApprovalPolicy, cfg.SandboxMode = "on-request", "workspace-write"
 	}
 	cfg.MCPServers = map[string]mcpServer{render.HarnessMCP: {URL: render.MCPURL(render.HarnessMCP)}}
-	for name := range e.MCP {
-		cfg.MCPServers[name] = mcpServer{URL: render.MCPURL(name)}
+	for name, m := range e.MCP {
+		cfg.MCPServers[name] = mcpServer{URL: render.MCPEndpoint(name, m)}
 	}
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "# %s\n", render.GeneratedHeader)
@@ -130,8 +132,8 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 		Features:                map[string]bool{"memories": false},
 		MCPServers:              map[string]reqMCP{render.HarnessMCP: {Identity: map[string]string{"url": render.MCPURL(render.HarnessMCP)}}},
 	}
-	for name := range e.MCP {
-		req.MCPServers[name] = reqMCP{Identity: map[string]string{"url": render.MCPURL(name)}}
+	for name, m := range e.MCP {
+		req.MCPServers[name] = reqMCP{Identity: map[string]string{"url": render.MCPEndpoint(name, m)}}
 	}
 	var rules bytes.Buffer
 	fmt.Fprintf(&rules, "# %s\n", render.GeneratedHeader)

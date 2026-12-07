@@ -229,9 +229,19 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 			if err != nil && !upgrade {
 				return err
 			}
-			l, err := lock.Generate(r, fsys, prev, d.Resolvers, lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion})
+			l, files, err := lock.Generate(r, fsys, prev, d.Resolvers, lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion})
 			if err != nil {
 				return err
+			}
+			for _, p := range sortedKeys(files) {
+				dst := filepath.Join(dir, filepath.FromSlash(p))
+				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+					return err
+				}
+				if err := writeAtomic(dst, files[p]); err != nil {
+					return err
+				}
+				fmt.Fprintf(stdout, "wrote %s\n", p)
 			}
 			if err := writeAtomic(filepath.Join(dir, lock.FileName), l.Marshal()); err != nil {
 				return err
@@ -268,6 +278,8 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addInContainerUnix(root, stdout, stderr)
 	addAuthInContainer(authCmd, stdout)
 	addAuthCommands(root, authCmd, &dir, d, stdout, stderr)
+	addMCPCommands(root, &dir, d, stdout, stderr)
+	addEgress(root, &dir, d, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError

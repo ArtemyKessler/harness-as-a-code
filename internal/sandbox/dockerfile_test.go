@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"github.com/ArtemyKessler/harness-as-a-code/internal/incontainer"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,20 @@ func TestMCPDockerfileGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "mcp-command.Dockerfile.golden", cmd)
+	for name, in := range map[string]MCPImage{
+		"mcp-npm.Dockerfile.golden": {Kind: "package", Runtime: "hac-runtime:dev", From: DefaultBase, Context: "mcp-gh", Locked: true,
+			Package: spec.Package{Eco: "npm", Name: "@modelcontextprotocol/server-github", Spec: "^2025"}, Version: "2025.4.8", Args: []string{"--toolsets", "repos"}},
+		"mcp-pypi.Dockerfile.golden": {Kind: "package", Runtime: "hac-runtime:dev", From: UVImage, Context: "mcp-fetch", Locked: true,
+			Package: spec.Package{Eco: "pypi", Name: "mcp-server-fetch"}, Version: "2025.4.7"},
+		"mcp-relay.Dockerfile.golden": {Kind: "url", Runtime: "hac-runtime:dev", Upstream: "https://mcp.example.com/mcp",
+			Headers: map[string]string{"Authorization": "Bearer ${REMOTE_TOKEN}"}},
+	} {
+		b, err := MCPDockerfile(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		golden(t, name, b)
+	}
 }
 
 func TestMCPDockerfileNoEntrypoint(t *testing.T) {

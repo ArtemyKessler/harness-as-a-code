@@ -18,12 +18,13 @@ import (
 
 // MCPService is one MCP container.
 type MCPService struct {
-	Name      string   // service name without "mcp-"
-	Image     string   // tag of the derived image (ImageTag)
-	Workspace string   // "", "ro" or "rw" (from mounts)
-	Command   bool     // command MCP: harness/ mounted read-only
-	Secrets   []string // names; values live in files under StateDir/secrets/<name>/
-	HostFiles []string // repository paths of the command, run from read-only host copies (render.HostRepo)
+	Name      string            // service name without "mcp-"
+	Image     string            // tag of the derived image (ImageTag)
+	Workspace string            // "", "ro" or "rw" (from mounts)
+	Command   bool              // command MCP: harness/ mounted read-only
+	Secrets   []string          // names; values live in files under StateDir/secrets/<name>/
+	HostFiles []string          // repository paths of the command, run from read-only host copies (render.HostRepo)
+	Env       map[string]string // non-secret environment (mcp.<name>.env)
 }
 
 // Inputs is everything Compose needs; host paths are absolute.
@@ -42,6 +43,7 @@ type Inputs struct {
 	LockHash, LocalHash                string                     // "sha256:<hex>" of harness.lock and harness.local.yaml ("" when absent)
 	AgentVersions                      map[string]string          // agent → locked version (HAC_AGENTS, commit trailers)
 	Auth                               map[string]spec.AuthChoice // effective sign-in per agent (auth.Effective)
+	OAuth                              bool                       // remote OAuth MCPs: every agent keeps its tokens in a login volume
 }
 
 // HarnessService is the built-in harness MCP and audit journal (plan 4).
@@ -89,6 +91,18 @@ func proxyEnv(svc string, noProxy []string) m {
 	p := "http://egress-" + svc + ":" + fmt.Sprint(ProxyPort)
 	np := strings.Join(append([]string{"localhost", "127.0.0.1"}, noProxy...), ",")
 	return m{"HTTPS_PROXY": p, "HTTP_PROXY": p, "https_proxy": p, "http_proxy": p, "NO_PROXY": np, "no_proxy": np}
+}
+
+// withEnv adds extra to env; the proxy variables win.
+func withEnv(env m, extra map[string]string) m {
+	out := m{}
+	for k, v := range extra {
+		out[k] = strings.ReplaceAll(v, "$", "$$") // compose must not fill values from the host env
+	}
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
 }
 
 var hardening = m{"cap_drop": []any{"ALL"}, "security_opt": []any{"no-new-privileges:true"}}
@@ -220,9 +234,13 @@ func Compose(in Inputs) ([]byte, error) {
 	}
 	for _, a := range sortedAgents(in.Auth) {
 		c := in.Auth[a]
-		if c.Method == auth.Subscription {
+		if c.Method == auth.Subscription || in.OAuth {
+			profile := c.Profile
+			if profile == "" {
+				profile = auth.DefaultProfile
+			}
 			key := "auth-" + a
-			topVols[key] = m{"name": auth.Volume(a, c.Profile), "external": true}
+			topVols[key] = m{"name": auth.Volume(a, profile), "external": true}
 			vols = append(vols, m{"type": "volume", "source": key, "target": path.Join(auth.VolumeDir, a)})
 		}
 		if auth.KeyFile(c.Method) != "" {
@@ -281,7 +299,7 @@ func Compose(in Inputs) ([]byte, error) {
 		}
 		svcDef := m{
 			"image": s.Image, "build": m{"context": path.Join(in.Root, ".hac", "build"), "dockerfile": svc + ".Dockerfile"},
-			"networks": nets, "environment": proxyEnv(svc, nil),
+			"networks": nets, "environment": withEnv(proxyEnv(svc, nil), s.Env),
 			"healthcheck": m{"test": []any{"CMD", "/hac/hac", "probe", "http://127.0.0.1:8080/healthz"}, "interval": "5s", "timeout": "3s", "retries": 30},
 			"labels":      m{"dev.hac.project": in.Project, "dev.hac.role": "mcp"},
 		}

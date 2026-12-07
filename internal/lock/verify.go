@@ -46,10 +46,30 @@ func Verify(r *spec.Resolved, fsys fs.FS, l *Lock, hacVersion string) (vs []spec
 
 	files := map[string]bool{}  // expected entries of l.Files, value: is tree
 	images := map[string]bool{} // expected keys of l.Images
+	pkgs := map[string]bool{}   // expected keys of l.Packages
 	for _, name := range keys(t.MCP) {
 		m := t.MCP[name]
-		if m.Command != "" {
+		switch m.Kind() {
+		case "command":
 			files[path.Clean(m.Command)] = false
+			continue
+		case "url":
+			continue
+		case "package":
+			key := "mcp:" + name
+			pkgs[key] = true
+			pin, ok := l.Packages[key]
+			switch {
+			case !ok:
+				stale("mcp."+name, "package is not locked")
+			case pin.Package != m.Package:
+				stale("mcp."+name, fmt.Sprintf("lock has %s, declaration %s", pin.Package, m.Package))
+			}
+			if p, err := spec.ParsePackage(m.Package); err == nil {
+				for _, f := range LockFiles(p.Eco) {
+					files[LockDir(name)+"/"+f] = false
+				}
+			}
 			continue
 		}
 		key := "mcp:" + name
@@ -77,6 +97,11 @@ func Verify(r *spec.Resolved, fsys fs.FS, l *Lock, hacVersion string) (vs []spec
 			if pin.Digest == "" {
 				warns = append(warns, "runtime image not built yet (CI builds it, plan 6)")
 			}
+		}
+	}
+	for _, k := range keys(l.Packages) {
+		if !pkgs[k] {
+			stale("packages."+k, "locked package is no longer declared")
 		}
 	}
 	for _, k := range keys(l.Images) {

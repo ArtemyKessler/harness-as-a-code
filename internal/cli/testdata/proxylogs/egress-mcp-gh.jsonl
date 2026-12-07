@@ -1,0 +1,5 @@
+{"service":"mcp-gh","authority":"api.github.com:443","method":"CONNECT","code":403,"start_time":"2026-12-07T10:00:00.000Z"}
+{"service":"mcp-gh","authority":"api.github.com:443","method":"CONNECT","code":403,"start_time":"2026-12-07T10:00:01.000Z"}
+{"service":"mcp-gh","authority":"allowed.test:443","method":"CONNECT","code":200,"start_time":"2026-12-07T10:00:02.000Z"}
+not json
+{"service":"mcp-gh","authority":"db.test:5432","method":"CONNECT","code":403,"start_time":"2026-12-07T10:00:03.000Z"}

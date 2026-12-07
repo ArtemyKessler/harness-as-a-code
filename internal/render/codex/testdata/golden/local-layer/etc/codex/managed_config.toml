@@ -3,6 +3,7 @@ approval_policy = 'on-request'
 sandbox_mode = 'workspace-write'
 forced_login_method = 'chatgpt'
 cli_auth_credentials_store = 'file'
+mcp_oauth_credentials_store = 'file'
 
 [features]
 memories = false

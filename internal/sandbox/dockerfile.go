@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/auth"
@@ -88,6 +90,9 @@ func AgentDockerfile(in AgentImage) []byte {
 		authDirs = append(authDirs, path.Join(auth.VolumeDir, a))
 		link, target := auth.CredFile(a)
 		links = append(links, fmt.Sprintf("ln -s %s %s", target, link))
+		if link, target, ok := auth.MCPCredFile(a); ok {
+			links = append(links, fmt.Sprintf("ln -s %s %s", target, link))
+		}
 	}
 	w("    mkdir -p %[3]s; chown %[1]d:%[2]d %[3]s; %[4]s; chown -h %[1]d:%[2]d %[5]s\n", in.UID, in.GID,
 		strings.Join(authDirs, " "), strings.Join(links, "; "), strings.Join(credLinks(), " "))
@@ -99,24 +104,118 @@ func AgentDockerfile(in AgentImage) []byte {
 
 // MCPImage are the inputs of an MCP container image.
 type MCPImage struct {
-	Runtime string
-	From    string   // "<ref>@sha256:…" for image MCPs; the agent base for command MCPs
-	Command []string // image MCPs: the image's Entrypoint+Cmd; command MCPs: ["/workspace/<command>"]
+	Kind    string   // "" or "image" | "command" | "package" | "url" (relay)
+	Runtime string   // the hac runtime image (hac binary)
+	From    string   // image MCPs: "<ref>@sha256:…"; command and npm MCPs: the agent base; pypi: UVImage
+	Command []string // image MCPs: the image's Entrypoint+Cmd; command MCPs: [host copy of the command]
+	Args    []string // appended to the server command
+	// package MCPs
+	Package spec.Package
+	Version string // exact version (lock pin, or the personal layer's exact spec)
+	Locked  bool   // lockfiles from harness/locks are in the build context under Context
+	Context string // build-context directory holding the lockfiles, e.g. "mcp-gh"
+	LockSum string // hash of the lockfiles: a new dependency tree gives a new image tag
+	Bin     string
+	// url MCPs relayed by hac mcp-bridge
+	Upstream string
+	Headers  map[string]string // values hold only ${SECRET} placeholders
 }
+
+const bridgeEntry = `"/hac/hac","mcp-bridge","--listen",":8080","--secrets-dir","/run/hac/secrets"`
+
+// npmBinScript links the package's executable to /opt/mcp/server the way npx picks it:
+// the bin named after the package (or Bin), else its only bin.
+const npmBinScript = `const [n,k]=process.argv.slice(1);const d="/opt/mcp/node_modules/"+n;let b=require(d+"/package.json").bin;` +
+	`if(b&&typeof b==="object"){const v=Object.values(b);b=b[k]||(v.length===1?v[0]:undefined)}` +
+	`if(!b){console.error("hac: "+n+" has no executable "+k+": set bin in harness.yaml");process.exit(1)}` +
+	`require("fs").symlinkSync(require("path").resolve(d,b),"/opt/mcp/server")`
 
 // MCPDockerfile wraps the MCP server in hac mcp-bridge, serving it at :8080/mcp.
 func MCPDockerfile(in MCPImage) ([]byte, error) {
+	switch in.Kind {
+	case "package":
+		return packageDockerfile(in)
+	case "url":
+		return relayDockerfile(in), nil
+	}
 	if len(in.Command) == 0 {
 		return nil, fmt.Errorf("%s: image has no entrypoint", in.From)
 	}
-	cmd, _ := json.Marshal(in.Command)
+	cmd, _ := json.Marshal(append(slices.Clone(in.Command), in.Args...))
 	return []byte(fmt.Sprintf(`# %s
 FROM %s AS hac
 FROM %s
 COPY --from=hac /hac/hac /hac/hac
-ENTRYPOINT ["/hac/hac","mcp-bridge","--listen",":8080","--secrets-dir","/run/hac/secrets","--"]
+ENTRYPOINT [%s,"--"]
 CMD %s
-`, render.GeneratedHeader, in.Runtime, in.From, cmd)), nil
+`, render.GeneratedHeader, in.Runtime, in.From, bridgeEntry, cmd)), nil
+}
+
+func packageDockerfile(in MCPImage) ([]byte, error) {
+	var b strings.Builder
+	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
+	w("# %s\n", render.GeneratedHeader)
+	if in.LockSum != "" {
+		w("# lockfiles %s\n", in.LockSum)
+	}
+	w("FROM %s AS hac\nFROM %s\nUSER root\nCOPY --from=hac /hac/hac /hac/hac\n", in.Runtime, in.From)
+	p := in.Package
+	var cmd []string
+	switch p.Eco {
+	case "npm":
+		if in.Locked {
+			w("COPY %s/ /opt/mcp/\nRUN cd /opt/mcp && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force\n", in.Context)
+		} else {
+			w("RUN mkdir -p /opt/mcp && cd /opt/mcp && npm install --omit=dev --no-audit --no-fund --ignore-scripts=false %s@%s && npm cache clean --force\n", p.Name, in.Version)
+		}
+		key := in.Bin
+		if key == "" {
+			key = path.Base(p.Name)
+		}
+		a, _ := json.Marshal(p.Name)
+		k, _ := json.Marshal(key)
+		w("RUN cd /opt/mcp && node -e '%s' %s %s\n", npmBinScript, a, k)
+		cmd = []string{"node", "/opt/mcp/server"}
+	case "pypi":
+		if in.Locked {
+			w("COPY %s/requirements.txt /opt/mcp/requirements.txt\n", in.Context)
+			w("RUN uv venv /opt/mcp/venv && uv pip install --python /opt/mcp/venv --require-hashes -r /opt/mcp/requirements.txt && uv cache clean\n")
+		} else {
+			w("RUN uv venv /opt/mcp/venv && uv pip install --python /opt/mcp/venv %s==%s && uv cache clean\n", p.Name, in.Version)
+		}
+		bin := in.Bin
+		if bin == "" {
+			bin = p.Name
+		}
+		cmd = []string{"/opt/mcp/venv/bin/" + bin}
+	default:
+		return nil, fmt.Errorf("package ecosystem %q", p.Eco)
+	}
+	c, _ := json.Marshal(append(cmd, in.Args...))
+	w("ENTRYPOINT [%s,\"--\"]\nCMD %s\n", bridgeEntry, c)
+	return []byte(b.String()), nil
+}
+
+// relayDockerfile is the hac binary alone with system CA roots: no shell, no package manager.
+func relayDockerfile(in MCPImage) []byte {
+	args := []string{"--upstream", in.Upstream}
+	keys := make([]string, 0, len(in.Headers))
+	for k := range in.Headers {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		args = append(args, "--header", k+"="+in.Headers[k])
+	}
+	a, _ := json.Marshal(args)
+	return []byte(fmt.Sprintf(`# %s
+FROM %s AS hac
+FROM %s AS certs
+FROM scratch
+COPY --from=hac /hac/hac /hac/hac
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ENTRYPOINT [%s,%s]
+`, render.GeneratedHeader, in.Runtime, EnvoyImage, bridgeEntry, strings.Trim(string(a), "[]")))
 }
 
 // Devcontainer is .devcontainer/hac/devcontainer.json: the IDE attaches to the agent service.
@@ -139,6 +238,9 @@ func credLinks() []string {
 	for _, a := range []string{"claude-code", "codex"} {
 		link, _ := auth.CredFile(a)
 		out = append(out, link)
+		if link, _, ok := auth.MCPCredFile(a); ok {
+			out = append(out, link)
+		}
 	}
 	return out
 }

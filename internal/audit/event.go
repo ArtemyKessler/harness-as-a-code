@@ -40,6 +40,7 @@ const (
 	AgentFetch      = "agent.fetch"
 	AuthLogin       = "auth.login"
 	AuthLogout      = "auth.logout"
+	MCPLogin        = "mcp.login"
 	AuthStatus      = "auth.status"
 )
 

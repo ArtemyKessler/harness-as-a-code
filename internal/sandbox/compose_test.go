@@ -26,11 +26,15 @@ var fullIn = Inputs{
 		{Service: "agent", Egress: []spec.Dest{{Host: "api.anthropic.com", Port: 443}, {Host: "git.internal", Port: 2222, TCP: true}}, Registries: []string{"registry.npmjs.org"}},
 		{Service: "mcp-db", Egress: []spec.Dest{{Host: "db.internal", Port: 5432, TCP: true}}},
 		{Service: "mcp-github", Egress: []spec.Dest{{Host: "api.github.com", Port: 443}}},
+		{Service: "mcp-pkg", Egress: []spec.Dest{{Host: "api.example.com", Port: 443}}},
+		{Service: "mcp-remote", Egress: []spec.Dest{{Host: "mcp.example.com", Port: 443}}},
 	},
 	AgentImage: "hac-agent-hac-app-12345678:0123456789ab",
 	MCPs: []MCPService{
 		{Name: "db", Image: "hac-mcp-hac-app-12345678-db:aaaaaaaaaaaa", Workspace: "ro", Command: true, HostFiles: []string{"harness/tools"}},
 		{Name: "github", Image: "hac-mcp-hac-app-12345678-github:bbbbbbbbbbbb", Secrets: []string{"GITHUB_TOKEN"}},
+		{Name: "pkg", Image: "hac-mcp-hac-app-12345678-pkg:cccccccccccc", Env: map[string]string{"MODE": "ro"}},
+		{Name: "remote", Image: "hac-mcp-hac-app-12345678-remote:dddddddddddd", Secrets: []string{"REMOTE_TOKEN"}},
 	},
 	HostFiles: []string{"harness/hooks/check.sh"},
 	Git: GitLayout{DotGit: "/wt/.git", GitDir: "/repo/.git/worktrees/wt", CommonDir: "/repo/.git", Worktree: true, WorktreeConfig: true,
@@ -356,5 +360,23 @@ func TestComposeWorkspaceVolumeName(t *testing.T) {
 	_, top := serviceVolumes(t, minimalIn)
 	if w, _ := top["workspace"].(map[string]any); w["name"] != "hac-app-12345678-workspace" {
 		t.Fatalf("%v", top)
+	}
+}
+
+// A literal $ in an MCP env value reaches the container as is: compose must not fill it from the host env.
+func TestComposeEscapesEnvDollar(t *testing.T) {
+	in := fullIn
+	in.MCPs = append([]MCPService(nil), fullIn.MCPs...)
+	for i := range in.MCPs {
+		if in.MCPs[i].Name == "pkg" {
+			in.MCPs[i].Env = map[string]string{"GH": "${GITHUB_TOKEN}"}
+		}
+	}
+	b, err := Compose(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte("$${GITHUB_TOKEN}")) {
+		t.Fatalf("env value not escaped:\n%s", b)
 	}
 }

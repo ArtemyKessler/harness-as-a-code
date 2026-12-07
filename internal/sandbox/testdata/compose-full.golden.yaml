@@ -16,6 +16,12 @@ networks:
     link-harness:
         internal: true
         name: hac-app-12345678_link-harness
+    link-pkg:
+        internal: true
+        name: hac-app-12345678_link-pkg
+    link-remote:
+        internal: true
+        name: hac-app-12345678_link-remote
     mcp-db-egress:
         internal: true
         name: hac-app-12345678_mcp-db-egress
@@ -25,6 +31,12 @@ networks:
     mcp-github-egress:
         internal: true
         name: hac-app-12345678_mcp-github-egress
+    mcp-pkg-egress:
+        internal: true
+        name: hac-app-12345678_mcp-pkg-egress
+    mcp-remote-egress:
+        internal: true
+        name: hac-app-12345678_mcp-remote-egress
     outside:
         name: hac-app-12345678_outside
 services:
@@ -61,14 +73,14 @@ services:
             HAC_VOLUMES: /workspace/node_modules:/home/agent/.cache
             HTTP_PROXY: http://egress-agent:3128
             HTTPS_PROXY: http://egress-agent:3128
-            NO_PROXY: localhost,127.0.0.1,mcp-harness,mcp-db,mcp-github
+            NO_PROXY: localhost,127.0.0.1,mcp-harness,mcp-db,mcp-github,mcp-pkg,mcp-remote
             NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/hac-sandbox.crt
             PIP_CERT: /etc/ssl/certs/ca-certificates.crt
             REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
             SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
             http_proxy: http://egress-agent:3128
             https_proxy: http://egress-agent:3128
-            no_proxy: localhost,127.0.0.1,mcp-harness,mcp-db,mcp-github
+            no_proxy: localhost,127.0.0.1,mcp-harness,mcp-db,mcp-github,mcp-pkg,mcp-remote
         healthcheck:
             interval: 5s
             retries: 30
@@ -90,6 +102,8 @@ services:
             link-db: {}
             link-github: {}
             link-harness: {}
+            link-pkg: {}
+            link-remote: {}
         security_opt:
             - no-new-privileges:true
         volumes:
@@ -231,6 +245,66 @@ services:
             - source: /wt/.hac/logs/proxy
               target: /var/log/hac
               type: bind
+    egress-mcp-pkg:
+        cap_drop:
+            - ALL
+        command:
+            - -c
+            - /etc/envoy/envoy.yaml
+            - --log-level
+            - warn
+        image: docker.io/envoyproxy/envoy:v1.36.13@sha256:93e25ef06d87a908a1114e8dff9a2b3a3046fbbfda7e644d448d752332633de6
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: egress
+        networks:
+            mcp-pkg-egress: {}
+            outside: {}
+        read_only: true
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        tmpfs:
+            - /tmp
+        user: 1000:1001
+        volumes:
+            - read_only: true
+              source: /wt/.hac/envoy/mcp-pkg.yaml
+              target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
+              type: bind
+    egress-mcp-remote:
+        cap_drop:
+            - ALL
+        command:
+            - -c
+            - /etc/envoy/envoy.yaml
+            - --log-level
+            - warn
+        image: docker.io/envoyproxy/envoy:v1.36.13@sha256:93e25ef06d87a908a1114e8dff9a2b3a3046fbbfda7e644d448d752332633de6
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: egress
+        networks:
+            mcp-remote-egress: {}
+            outside: {}
+        read_only: true
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        tmpfs:
+            - /tmp
+        user: 1000:1001
+        volumes:
+            - read_only: true
+              source: /wt/.hac/envoy/mcp-remote.yaml
+              target: /etc/envoy/envoy.yaml
+              type: bind
+            - source: /wt/.hac/logs/proxy
+              target: /var/log/hac
+              type: bind
     mcp-db:
         build:
             context: /wt/.hac/build
@@ -360,6 +434,76 @@ services:
               type: bind
             - source: /wt/.hac/logs
               target: /logs
+              type: bind
+    mcp-pkg:
+        build:
+            context: /wt/.hac/build
+            dockerfile: mcp-pkg.Dockerfile
+        cap_drop:
+            - ALL
+        environment:
+            HTTP_PROXY: http://egress-mcp-pkg:3128
+            HTTPS_PROXY: http://egress-mcp-pkg:3128
+            MODE: ro
+            NO_PROXY: localhost,127.0.0.1
+            http_proxy: http://egress-mcp-pkg:3128
+            https_proxy: http://egress-mcp-pkg:3128
+            no_proxy: localhost,127.0.0.1
+        healthcheck:
+            interval: 5s
+            retries: 30
+            test:
+                - CMD
+                - /hac/hac
+                - probe
+                - http://127.0.0.1:8080/healthz
+            timeout: 3s
+        image: hac-mcp-hac-app-12345678-pkg:cccccccccccc
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: mcp
+        networks:
+            link-pkg: {}
+            mcp-pkg-egress: {}
+        security_opt:
+            - no-new-privileges:true
+        user: 1000:1001
+    mcp-remote:
+        build:
+            context: /wt/.hac/build
+            dockerfile: mcp-remote.Dockerfile
+        cap_drop:
+            - ALL
+        environment:
+            HTTP_PROXY: http://egress-mcp-remote:3128
+            HTTPS_PROXY: http://egress-mcp-remote:3128
+            NO_PROXY: localhost,127.0.0.1
+            http_proxy: http://egress-mcp-remote:3128
+            https_proxy: http://egress-mcp-remote:3128
+            no_proxy: localhost,127.0.0.1
+        healthcheck:
+            interval: 5s
+            retries: 30
+            test:
+                - CMD
+                - /hac/hac
+                - probe
+                - http://127.0.0.1:8080/healthz
+            timeout: 3s
+        image: hac-mcp-hac-app-12345678-remote:dddddddddddd
+        labels:
+            dev.hac.project: hac-app-12345678
+            dev.hac.role: mcp
+        networks:
+            link-remote: {}
+            mcp-remote-egress: {}
+        security_opt:
+            - no-new-privileges:true
+        user: 1000:1001
+        volumes:
+            - read_only: true
+              source: /state/secrets/remote
+              target: /run/hac/secrets
               type: bind
     ssh-relay:
         cap_drop:

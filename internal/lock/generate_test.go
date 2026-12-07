@@ -53,7 +53,7 @@ func resolved(t *testing.T, fsys fs.FS) *spec.Resolved {
 
 func gen(t *testing.T, fsys fs.FS, f *fakes, prev *Lock, upgrade bool) *Lock {
 	t.Helper()
-	l, err := Generate(resolved(t, fsys), fsys, prev, f.resolvers(), Options{Upgrade: upgrade, HacVersion: "v0.1.0"})
+	l, _, err := Generate(resolved(t, fsys), fsys, prev, f.resolvers(), Options{Upgrade: upgrade, HacVersion: "v0.1.0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestGenerateResolverError(t *testing.T) {
 	f := newFakes()
 	f.fail = "versions"
 	fsys := fixture(t)
-	_, err := Generate(resolved(t, fsys), fsys, nil, f.resolvers(), Options{HacVersion: "v0.1.0"})
+	_, _, err := Generate(resolved(t, fsys), fsys, nil, f.resolvers(), Options{HacVersion: "v0.1.0"})
 	if err == nil || !strings.Contains(err.Error(), "@anthropic-ai/claude-code") {
 		t.Fatalf("err = %v", err)
 	}
@@ -171,7 +171,7 @@ func TestGenerateResolverError(t *testing.T) {
 func TestGenerateBadInlineDigest(t *testing.T) {
 	fsys := fixture(t)
 	fsys["harness.yaml"].Data = bytes.Replace(fsys["harness.yaml"].Data, []byte("@sha256:"+strings.Repeat("0", 64)), []byte("@sha256:1"), 1)
-	_, err := Generate(resolved(t, fsys), fsys, nil, newFakes().resolvers(), Options{HacVersion: "v0.1.0"})
+	_, _, err := Generate(resolved(t, fsys), fsys, nil, newFakes().resolvers(), Options{HacVersion: "v0.1.0"})
 	if err == nil || !strings.Contains(err.Error(), "mcp.github") {
 		t.Fatalf("err = %v", err)
 	}

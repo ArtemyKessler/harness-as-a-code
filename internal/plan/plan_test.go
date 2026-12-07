@@ -134,3 +134,30 @@ func TestSnapshotAuth(t *testing.T) {
 		t.Fatal("auth not in diff")
 	}
 }
+
+func TestSnapshotMCPKinds(t *testing.T) {
+	r, fsys := rendertest.Resolve(t, filepath.Join("..", "render", "testdata", "in", "minimal"))
+	nw := []string{"linear.app"}
+	r.Effective.MCP = map[string]spec.MCP{
+		"gh":     {Package: "npm:x@^1"},
+		"linear": {URL: "https://mcp.linear.app/mcp", Auth: "oauth", Network: &nw},
+		"relay":  {URL: "https://r.test/mcp", Auth: "header"},
+		"img":    {Image: "ghcr.io/x@sha256:1"},
+	}
+	l := &lock.Lock{Packages: map[string]lock.PackagePin{"mcp:gh": {Package: "npm:x@^1", Version: "1.4.2"}}}
+	s := Build(r, map[string]render.FileSet{}, nil, fsys, l)
+	for k, want := range map[string]string{
+		"gh": "package npm:x@^1 (1.4.2)", "linear": "url https://mcp.linear.app/mcp auth=oauth",
+		"relay": "url https://r.test/mcp auth=header", "img": "image ghcr.io/x@sha256:1",
+	} {
+		if s.MCP[k] != want {
+			t.Errorf("MCP[%s] = %q, want %q", k, s.MCP[k], want)
+		}
+	}
+	if got := strings.Join(s.Egress["agent:mcp:linear"], ","); got != "linear.app,mcp.linear.app" {
+		t.Errorf("agent egress for oauth = %q", got)
+	}
+	if _, ok := s.Egress["mcp:linear"]; ok {
+		t.Error("oauth MCP has its own egress")
+	}
+}

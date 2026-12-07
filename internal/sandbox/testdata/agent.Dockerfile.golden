@@ -23,7 +23,7 @@ RUN set -e; getent group 1000 >/dev/null || groupadd -g 1000 agent; \
     else useradd -m -d /home/agent -u 1000 -g 1000 -s /bin/bash agent; fi; \
     usermod -p '*' agent; \
     mkdir -p /home/agent/.claude /home/agent/.codex /workspace /etc/hac /var/lib/hac-ssh; chown -R 1000:1000 /home/agent; chown 1000:1000 /workspace; \
-    mkdir -p /var/lib/hac/auth/claude-code /var/lib/hac/auth/codex; chown 1000:1000 /var/lib/hac/auth/claude-code /var/lib/hac/auth/codex; ln -s /var/lib/hac/auth/claude-code/.credentials.json /home/agent/.claude/.credentials.json; ln -s /var/lib/hac/auth/codex/auth.json /home/agent/.codex/auth.json; chown -h 1000:1000 /home/agent/.claude/.credentials.json /home/agent/.codex/auth.json
+    mkdir -p /var/lib/hac/auth/claude-code /var/lib/hac/auth/codex; chown 1000:1000 /var/lib/hac/auth/claude-code /var/lib/hac/auth/codex; ln -s /var/lib/hac/auth/claude-code/.credentials.json /home/agent/.claude/.credentials.json; ln -s /var/lib/hac/auth/codex/auth.json /home/agent/.codex/auth.json; ln -s /var/lib/hac/auth/codex/.credentials.json /home/agent/.codex/.credentials.json; chown -h 1000:1000 /home/agent/.claude/.credentials.json /home/agent/.codex/auth.json /home/agent/.codex/.credentials.json
 RUN printf 'Port 2222\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nAllowUsers agent\nAuthorizedKeysFile /etc/hac/authorized_keys\nHostKey /var/lib/hac-ssh/ssh_host_ed25519_key\nAllowTcpForwarding no\nAllowStreamLocalForwarding no\nPermitTunnel no\nX11Forwarding no\nAllowAgentForwarding no\nPermitUserEnvironment no\nSetEnv HAC_SANDBOX=1\n' > /etc/ssh/sshd_config.d/hac.conf
 ENV HAC_SANDBOX=1
 WORKDIR /workspace

@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -17,17 +19,35 @@ import (
 
 // addInContainer registers the hidden commands that run inside sandbox containers.
 func addInContainer(root *cobra.Command, stdout, stderr io.Writer) {
-	var listen, secretsDir string
+	var listen, secretsDir, upstream string
+	var headerFlags []string
 	bridge := &cobra.Command{
-		Use: "mcp-bridge -- <command> [args...]", Hidden: true,
-		Short: "Serve a stdio MCP server over streamable HTTP",
+		Use: "mcp-bridge [--upstream <url> --header Name=value]... | -- <command> [args...]", Hidden: true,
+		Short: "Serve a stdio MCP server, or relay a remote one, over streamable HTTP",
 		RunE: func(_ *cobra.Command, args []string) error {
-			if len(args) == 0 {
-				return fmt.Errorf("mcp-bridge: missing MCP server command")
+			if (len(args) == 0) == (upstream == "") {
+				return fmt.Errorf("mcp-bridge: give either --upstream or a server command")
 			}
 			env, err := mcpbridge.SecretsEnv(secretsDir)
 			if err != nil {
 				return err
+			}
+			if upstream != "" {
+				headers, err := relayHeaders(headerFlags)
+				if err != nil {
+					return err
+				}
+				secrets := map[string]string{}
+				for _, kv := range env {
+					k, v, _ := strings.Cut(kv, "=")
+					secrets[k] = v
+				}
+				h, err := mcpbridge.NewRelay(mcpbridge.RelayConfig{Upstream: upstream, Headers: headers, Secrets: secrets})
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(stderr, "hac mcp-bridge: relaying %s on %s/mcp\n", upstream, listen)
+				return http.ListenAndServe(listen, h)
 			}
 			fmt.Fprintf(stderr, "hac mcp-bridge: serving %s on %s/mcp\n", args[0], listen)
 			return http.ListenAndServe(listen, mcpbridge.New(mcpbridge.Config{Command: args, Env: env}))
@@ -35,6 +55,8 @@ func addInContainer(root *cobra.Command, stdout, stderr io.Writer) {
 	}
 	bridge.Flags().StringVar(&listen, "listen", ":8080", "listen address")
 	bridge.Flags().StringVar(&secretsDir, "secrets-dir", "/run/hac/secrets", "directory of secret files passed as env")
+	bridge.Flags().StringVar(&upstream, "upstream", "", "relay this remote MCP URL instead of running a command")
+	bridge.Flags().StringArrayVar(&headerFlags, "header", nil, "Name=value header added by the relay; ${NAME} expands a secret")
 	root.AddCommand(bridge)
 
 	root.AddCommand(&cobra.Command{
@@ -112,4 +134,19 @@ func addHarnessService(root *cobra.Command, stdout, stderr io.Writer) {
 	dirs(srv)
 	srv.Flags().StringVar(&listen, "listen", ":8080", "listen address")
 	root.AddCommand(srv)
+}
+
+var headerName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+
+// relayHeaders parses repeated --header Name=value flags.
+func relayHeaders(flags []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, f := range flags {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok || !headerName.MatchString(k) {
+			return nil, fmt.Errorf("--header %q: want Name=value", f)
+		}
+		out[k] = v
+	}
+	return out, nil
 }
