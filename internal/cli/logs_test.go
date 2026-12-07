@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 )
 
 func logsRepo(t *testing.T) string {
@@ -89,7 +90,7 @@ func TestLogsMalformedLines(t *testing.T) {
 func TestGuardLogsBypass(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, ".hac"), 0o755)
-	c := exec.Command("sh", "-c", guardCommand)
+	c := exec.Command("sh", "-c", render.GuardCommand)
 	c.Dir = dir
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HAC_ALLOW_HOST=1", `USER=ann"x\y`}
 	out, err := c.CombinedOutput()
@@ -108,7 +109,7 @@ func TestGuardLogsBypass(t *testing.T) {
 	}
 	// without .hac nothing is written and the session still continues
 	other := t.TempDir()
-	c = exec.Command("sh", "-c", guardCommand)
+	c = exec.Command("sh", "-c", render.GuardCommand)
 	c.Dir, c.Env = other, []string{"PATH=" + os.Getenv("PATH"), "HAC_ALLOW_HOST=1"}
 	if out, err := c.CombinedOutput(); err != nil || len(out) != 0 {
 		t.Fatalf("%v %s", err, out)
@@ -120,13 +121,13 @@ func TestGuardLogsBypass(t *testing.T) {
 
 func TestGuardBlocksWithoutOverride(t *testing.T) {
 	dir := t.TempDir()
-	c := exec.Command("sh", "-c", guardCommand)
+	c := exec.Command("sh", "-c", render.GuardCommand)
 	c.Dir, c.Env = dir, []string{"PATH=" + os.Getenv("PATH")}
 	out, _ := c.CombinedOutput()
 	if !strings.Contains(string(out), `"continue":false`) {
 		t.Fatal(string(out))
 	}
-	c = exec.Command("sh", "-c", guardCommand)
+	c = exec.Command("sh", "-c", render.GuardCommand)
 	c.Dir, c.Env = dir, []string{"PATH=" + os.Getenv("PATH"), "HAC_SANDBOX=1"}
 	if out, _ := c.CombinedOutput(); len(out) != 0 {
 		t.Fatal(string(out))

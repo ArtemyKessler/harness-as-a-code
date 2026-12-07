@@ -1,0 +1,6 @@
+model = "gpt-5.5"
+approval_policy = "never"
+
+[mcp_servers.docs]
+url = "https://mcp.example.com/mcp"
+bearer_token_env_var = "DOCS_TOKEN"

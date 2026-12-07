@@ -409,7 +409,7 @@ func writeRender(out string, files map[string]render.FileSet, snap plan.Snapshot
 }
 
 func initRepo(dir string, stdout io.Writer) error {
-	guard := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": guardCommand}}}}
+	guard := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": render.GuardCommand}}}}
 	hooksDoc := render.JSON(map[string]any{"hooks": map[string]any{"SessionStart": guard}})
 	files := map[string][]byte{
 		"harness.yaml":          []byte(initHarness),
