@@ -119,5 +119,6 @@ func Default() lock.Resolvers {
 		Versions: NPM("https://registry.npmjs.org", &http.Client{Timeout: 30 * time.Second}),
 		Digest:   Images(),
 		Git:      Git(filepath.Join(cache, "hac", "git")),
+		Package:  Package(ExecRunner),
 	}
 }
