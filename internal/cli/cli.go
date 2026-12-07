@@ -278,6 +278,8 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addInContainerUnix(root, stdout, stderr)
 	addAuthInContainer(authCmd, stdout)
 	addAuthCommands(root, authCmd, &dir, d, stdout, stderr)
+	addMCPCommands(root, &dir, d, stdout, stderr)
+	addEgress(root, &dir, d, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError

@@ -263,6 +263,11 @@ func addAuthCommands(root, group *cobra.Command, dir *string, d Deps, stdout, st
 				}
 				summary = append(summary, a+"="+ch.Method)
 			}
+			if want == "" {
+				for _, l := range oauthStatusLines(e) {
+					fmt.Fprintln(stdout, l)
+				}
+			}
 			event(audit.AuthStatus, "sign-in status", map[string]any{"hac.auth": strings.Join(summary, ",")})
 			return nil
 		},
