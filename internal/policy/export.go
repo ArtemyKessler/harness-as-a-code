@@ -13,3 +13,6 @@ func CredentialHeader(name string) bool { return credHeader.MatchString(name) }
 
 // WildcardExec reports whether a permission allows arbitrary execution (rule policy.wildcard-exec).
 func WildcardExec(allow string) bool { return wildcardExec.MatchString(allow) }
+
+// SecretFileName reports whether a path looks like a secret file (rule policy.seed-secret).
+func SecretFileName(p string) bool { return secretName(p) }
