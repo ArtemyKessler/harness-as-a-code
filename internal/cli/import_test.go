@@ -224,3 +224,25 @@ func TestImportSummary(t *testing.T) {
 		t.Fatalf("summary:\n%s", out)
 	}
 }
+
+// Final review 2: an existing personal layer is never overwritten.
+func TestImportKeepsExistingLocal(t *testing.T) {
+	dir, home := importRepo(t)
+	mine := "version: 1\nsecrets:\n  MINE: { env: MINE }\n"
+	if err := os.WriteFile(filepath.Join(dir, "harness.local.yaml"), []byte(mine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runImport(t, importDeps(t, false), dir, "--home", home, "--non-interactive")
+	if code == 0 || !strings.Contains(errOut, "--force") {
+		t.Fatalf("want refusal: %d %s", code, errOut)
+	}
+	if code, out, errOut := runImport(t, importDeps(t, false), dir, "--home", home, "--non-interactive", "--force"); code != 0 {
+		t.Fatalf("--force: %d %s %s", code, out, errOut)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "harness.local.yaml")); string(b) != mine {
+		t.Fatalf("harness.local.yaml changed:\n%s", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "harness.local.import.yaml")); err != nil {
+		t.Fatal(err)
+	}
+}

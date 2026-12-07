@@ -75,9 +75,15 @@ func runImportCmd(ctx context.Context, dir string, d Deps, o importOpts, stdout,
 		return err
 	}
 	teamName, localName := "harness.yaml", "harness.local.yaml"
-	if _, err := os.Stat(filepath.Join(abs, teamName)); err == nil {
+	_, teamErr := os.Stat(filepath.Join(abs, teamName))
+	_, localErr := os.Stat(filepath.Join(abs, localName))
+	if teamErr == nil || localErr == nil {
+		existing := "harness.yaml"
+		if teamErr != nil {
+			existing = "harness.local.yaml"
+		}
 		if !o.force {
-			return fail(stderr, "harness.yaml already exists: hac import writes only new drafts; pass --force to write harness.import.yaml and harness.local.import.yaml beside it")
+			return fail(stderr, "%s already exists: hac import writes only new drafts; pass --force to write harness.import.yaml and harness.local.import.yaml beside it", existing)
 		}
 		teamName, localName = "harness.import.yaml", "harness.local.import.yaml"
 	}

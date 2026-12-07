@@ -37,11 +37,32 @@ var (
 	envRef     = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}$`)
 	envRefIn   = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}`)
 	tokenShape = regexp.MustCompile(`^[A-Za-z0-9_\-.+/=]{24,}$`)
+	// pathKey is a long opaque path segment: remote MCP URLs like /mcp/<key>/sse carry the key in the path.
+	pathKey = regexp.MustCompile(`^[A-Za-z0-9_-]{20,}$`)
+	// userinfoURL is a URL with a password: scheme://user:pass@host
+	userinfoURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s@:]*:[^/\s@]+@`)
+	// secretNameRe widens the policy's env name rule for import (PASS, PWD, AUTH, CREDENTIAL).
+	secretNameRe = regexp.MustCompile(`(?i)(TOKEN|KEY|SECRET|PASS|PWD|AUTH|CREDENTIAL)`)
 )
+
+func secretKeyName(n string) bool { return policy.SecretEnvName(n) || secretNameRe.MatchString(n) }
+
+// hasSecret reports whether free text (a command, a permission) holds something that looks like a credential.
+func hasSecret(s string) bool {
+	if policy.SecretLiteral(s) || userinfoURL.MatchString(s) {
+		return true
+	}
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t'\"()=,;", r) }) {
+		if looksSecret(f) {
+			return true
+		}
+	}
+	return false
+}
 
 // looksSecret: a known token format, or a long opaque string mixing letters and digits.
 func looksSecret(v string) bool {
-	if policy.SecretLiteral(v) {
+	if policy.SecretLiteral(v) || userinfoURL.MatchString(v) {
 		return true
 	}
 	return tokenShape.MatchString(v) && strings.ContainsAny(v, "0123456789") && strings.IndexFunc(v, func(r rune) bool {
@@ -97,7 +118,7 @@ func (x *translator) env(k, v string) {
 		x.caveat("env %s был шаблоном со ссылкой на %s: секрет получит только значение %s, остальной текст задайте в источнике", k, m[1], m[1])
 		return
 	}
-	if policy.SecretEnvName(k) || looksSecret(v) {
+	if secretKeyName(k) || looksSecret(v) {
 		x.secret(SecretName(k), keychain(SecretName(k)), true)
 		return
 	}
@@ -124,7 +145,7 @@ func (x *translator) header(h, v string) {
 		x.t.MCP.Headers[h] = envRefIn.ReplaceAllString(v, "$${$1}")
 		return
 	}
-	if policy.CredentialHeader(h) || looksSecret(v) || policy.SecretLiteral(v) {
+	if policy.CredentialHeader(h) || secretNameRe.MatchString(h) || looksSecret(v) || policy.SecretLiteral(v) {
 		name := SecretName(x.t.Name + "_" + h)
 		prefix := ""
 		if p, _, ok := strings.Cut(v, " "); ok && (strings.EqualFold(p, "Bearer") || strings.EqualFold(p, "Token") || strings.EqualFold(p, "Basic")) {
@@ -190,9 +211,27 @@ func Translate(s Server) Translated {
 
 func (x *translator) remote(s Server) {
 	u, err := url.Parse(s.URL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if err != nil {
+		x.t.Skipped = "адрес не разобран (в нём может быть пароль, поэтому он здесь не показан)"
+		return
+	}
+	if u.Scheme != "https" || u.Hostname() == "" {
 		x.t.Skipped = fmt.Sprintf("адрес %q не https: hac подключает удалённые MCP только по https", redactURL(s.URL))
 		return
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if looksSecret(seg) || pathKey.MatchString(seg) {
+			x.t.Skipped = "в пути адреса похоже на ключ: такой сервер нельзя закоммитить; подключите его через заголовок с секретом (auth: header), если сервер это умеет"
+			return
+		}
+	}
+	for k, vs := range u.Query() {
+		for _, v := range vs {
+			if secretKeyName(k) || looksSecret(v) {
+				x.t.Skipped = fmt.Sprintf("параметр %s в адресе похож на ключ: такой сервер нельзя закоммитить; подключите его через заголовок с секретом (auth: header), если сервер это умеет", k)
+				return
+			}
+		}
 	}
 	if u.User != nil {
 		u.User = nil
@@ -236,6 +275,14 @@ func unwrap(cmd string, args []string) (string, []string) {
 	return cmd, args
 }
 
+var (
+	npmPkgFlags    = []string{"-p", "--package"}
+	npmValueFlags  = []string{"--registry", "--cache", "--node-options", "--userconfig", "--prefix", "-c", "--call", "--workspace", "-w"}
+	pypiPkgFlags   = []string{"--from", "--spec"}
+	pypiValueFlags = []string{"-p", "--python", "--with", "-w", "--with-requirements", "--with-editable", "--index-url", "-i",
+		"--extra-index-url", "--index", "--default-index", "--find-links", "-f", "--pip-args", "--constraints", "-c", "--overrides"}
+)
+
 // runner recognises package runners: npx, bunx, pnpm dlx, uvx, pipx run.
 func runner(cmd string, args []string) (eco, pkg, bin string, rest []string, consumed int, ok bool) {
 	base := path.Base(cmd)
@@ -251,17 +298,24 @@ func runner(cmd string, args []string) (eco, pkg, bin string, rest []string, con
 	default:
 		return "", "", "", nil, 0, false
 	}
+	pkgFlags, valueFlags := npmPkgFlags, npmValueFlags
+	if eco == "pypi" {
+		pkgFlags, valueFlags = pypiPkgFlags, pypiValueFlags
+	}
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
 		a := args[i]
+		name, val, hasVal := strings.Cut(a, "=")
 		switch {
-		case a == "-p" || a == "--package" || a == "--from" || a == "--spec":
+		case slices.Contains(pkgFlags, name) && hasVal:
+			pkg = val
+		case slices.Contains(pkgFlags, name):
 			if i+1 < len(args) {
 				pkg = args[i+1]
 				i++
 			}
-		case strings.HasPrefix(a, "--package="), strings.HasPrefix(a, "--from="), strings.HasPrefix(a, "--spec="):
-			_, pkg, _ = strings.Cut(a, "=")
+		case slices.Contains(valueFlags, name) && !hasVal:
+			i++ // the flag's value
 		}
 		i++
 	}
@@ -316,6 +370,14 @@ func (x *translator) envs(env map[string]string) {
 }
 
 func (x *translator) pkg(eco, ref, bin string) {
+	if name, ok := strings.CutSuffix(ref, "@latest"); ok && name != "" {
+		ref = name
+	}
+	if eco == "pypi" {
+		if name, ver, ok := strings.Cut(ref, "@"); ok && name != "" && ver != "" {
+			ref = name + "==" + ver // uvx tool@version
+		}
+	}
 	var p spec.Package
 	var err error
 	if eco == "npm" {
@@ -335,7 +397,7 @@ func (x *translator) pkg(eco, ref, bin string) {
 		key = strings.ToLower(strings.ReplaceAll(key, "_", "-"))
 	}
 	x.t.MergeKey = eco + ":" + key
-	x.t.WantVersion = p.Spec == "" || p.Spec == "*" || p.Spec == "latest"
+	x.t.WantVersion = p.Spec == "" || p.Spec == "*"
 }
 
 var dockerBool = []string{"-i", "-t", "-it", "-ti", "--rm", "--init", "--interactive", "--tty", "-d", "--detach"}

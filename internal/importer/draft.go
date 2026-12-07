@@ -157,6 +157,10 @@ func Build(in Inputs) (Draft, error) {
 		}
 		target.add(p.Name, mcpNode(p.MCP), p.Comment)
 		for _, s := range p.Secrets {
+			if prev, ok := secrets[s.Name]; ok && (prev.Literal || s.Literal) && prev.Origin != s.Origin {
+				d.Notes = append(d.Notes, Note{Origin: s.Origin, Text: fmt.Sprintf("секрет %s записан прямо и у %s (%s), и у %s (%s): имена секретов общие для всех серверов; если значения разные, переименуйте переменную у одного из серверов", s.Name, prev.Origin.Key, prev.Origin.File, s.Origin.Key, s.Origin.File)})
+				continue
+			}
 			if prev, ok := secrets[s.Name]; ok && prev.Source != s.Source && !sameSource(prev.Source, s.Source) {
 				d.Notes = append(d.Notes, Note{Origin: s.Origin, Text: fmt.Sprintf("секрет %s нужен нескольким серверам с разными источниками: взят источник из %s", s.Name, prev.Origin.File)})
 				continue

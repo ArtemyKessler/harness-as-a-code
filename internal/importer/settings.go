@@ -90,6 +90,22 @@ func ConvertSettings(src Sources, servers []Placed, repo fs.FS, versions AgentVe
 	for _, p := range servers {
 		layerOf[p.Name] = p
 	}
+	secretRule := func(o Origin, kind string) {
+		note(o, "%s из %s содержит значение, похожее на секрет, и не перенесено (значение здесь не показано): перепишите правило без него", kind, o.File)
+	}
+	clean := func(rules []string, kind string, l Layer) []string {
+		var out []string
+		for _, r := range rules {
+			if hasSecret(r) {
+				secretRule(Origin{File: layerFile(l), Layer: l}, kind)
+				continue
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	src.Team.Allow, src.Team.Deny = clean(src.Team.Allow, "разрешение", Team), clean(src.Team.Deny, "запрет", Team)
+	src.Personal.Allow, src.Personal.Deny = clean(src.Personal.Allow, "разрешение", Personal), clean(src.Personal.Deny, "запрет", Personal)
 	for _, a := range src.Team.Allow {
 		if policy.WildcardExec(a) {
 			note(Origin{Layer: Team}, "разрешение %s позволяет выполнять что угодно: validate его не пропустит, сузьте правило", a)
@@ -124,8 +140,14 @@ func ConvertSettings(src Sources, servers []Placed, repo fs.FS, versions AgentVe
 		if l == Personal {
 			st, dir = src.Personal, "harness/local/hooks"
 		}
-		for i, h := range st.Hooks {
-			p := fmt.Sprintf("%s/pre_tool-%d.sh", dir, i+1)
+		n := 0
+		for _, h := range st.Hooks {
+			if hasSecret(h.Command) {
+				d.Notes = append(d.Notes, Note{Origin: h.Origin, Text: fmt.Sprintf("хук %s из %s содержит значение, похожее на секрет, и не перенесён (команда здесь не показана)", h.Event, h.Origin.File)})
+				continue
+			}
+			n++
+			p := fmt.Sprintf("%s/pre_tool-%d.sh", dir, n)
 			m := h.Matcher
 			if m == "" {
 				m = "*"
