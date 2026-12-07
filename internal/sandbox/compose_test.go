@@ -362,3 +362,21 @@ func TestComposeWorkspaceVolumeName(t *testing.T) {
 		t.Fatalf("%v", top)
 	}
 }
+
+// A literal $ in an MCP env value reaches the container as is: compose must not fill it from the host env.
+func TestComposeEscapesEnvDollar(t *testing.T) {
+	in := fullIn
+	in.MCPs = append([]MCPService(nil), fullIn.MCPs...)
+	for i := range in.MCPs {
+		if in.MCPs[i].Name == "pkg" {
+			in.MCPs[i].Env = map[string]string{"GH": "${GITHUB_TOKEN}"}
+		}
+	}
+	b, err := Compose(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte("$${GITHUB_TOKEN}")) {
+		t.Fatalf("env value not escaped:\n%s", b)
+	}
+}

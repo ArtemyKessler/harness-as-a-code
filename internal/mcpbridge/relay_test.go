@@ -125,3 +125,23 @@ func TestRelayHealthz(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+// The agent may use the injected credential only under the upstream's MCP path.
+func TestRelayRejectsPathEscape(t *testing.T) {
+	hit := false
+	s := relayTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }),
+		map[string]string{"Authorization": "Bearer ${T}"}, map[string]string{"T": "abc"})
+	for _, p := range []string{"/mcp/%2e%2e/admin", "/mcp/..%2fadmin", "/mcp/.%2e/admin"} {
+		resp, err := http.Get(s.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", p, resp.StatusCode)
+		}
+	}
+	if hit {
+		t.Error("an escaping path reached the upstream")
+	}
+}

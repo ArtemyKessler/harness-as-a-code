@@ -97,7 +97,7 @@ func proxyEnv(svc string, noProxy []string) m {
 func withEnv(env m, extra map[string]string) m {
 	out := m{}
 	for k, v := range extra {
-		out[k] = v
+		out[k] = strings.ReplaceAll(v, "$", "$$") // compose must not fill values from the host env
 	}
 	for k, v := range env {
 		out[k] = v

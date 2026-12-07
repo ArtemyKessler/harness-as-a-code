@@ -43,6 +43,9 @@ func TestMCPKindRules(t *testing.T) {
 		"env overlaps":      {head + "  x: { package: \"npm:x@^1\", env: { MODE: x }, secrets: [MODE], network: [] }\n", "", "mcp.env-secret", "mcp.x.env"},
 		"args on url":       {head + "  x: { url: \"https://x.test/mcp\", args: [a], network: [] }\n", "", "mcp.kind", "mcp.x"},
 		"bin on image":      {head + "  x: { image: \"a@sha256:1\", bin: y, network: [] }\n", "", "mcp.kind", "mcp.x"},
+		"env interpolates":  {head + "  x: { package: \"npm:x@^1\", env: { GH: \"${GITHUB_TOKEN}\" }, network: [] }\n", "", "mcp.env-secret", "mcp.x.env"},
+		"url userinfo":      {head + "  x: { url: \"https://u:p@x.test/mcp\", network: [] }\n", "", "mcp.url", "mcp.x.url"},
+		"literal auth":      {head + "  x: { url: \"https://x.test/mcp\", auth: header, headers: { Authorization: \"Bearer ghp_abc\" }, network: [] }\n", "", "mcp.auth", "mcp.x.headers"},
 		"personal oauth":    {"version: 1\n", head + "  x: { url: \"https://x.test/mcp\", auth: oauth, network: [] }\n", "local.egress", "mcp.x.auth"},
 		"personal unpinned": {"version: 1\n", head + "  x: { package: \"npm:x@^1\", network: [] }\n", "local.unpinned", "mcp.x.package"},
 	} {

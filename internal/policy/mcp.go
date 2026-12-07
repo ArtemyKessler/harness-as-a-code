@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,6 +50,10 @@ func mcpKindRules(n string, m spec.MCP, local bool) []spec.Violation {
 	} else {
 		if !strings.HasPrefix(m.URL, "https://") || len(m.URL) <= len("https://") {
 			add("mcp.url", f+".url", "remote MCP servers must use https://")
+		} else if u, err := url.Parse(m.URL); err != nil || u.Hostname() == "" {
+			add("mcp.url", f+".url", "not a valid https URL")
+		} else if u.User != nil {
+			add("mcp.url", f+".url", "credentials in the url end up in plain config: use auth: header with a secret")
 		}
 		switch m.AuthMode() {
 		case spec.AuthNone, spec.AuthHeader:
@@ -66,6 +71,9 @@ func mcpKindRules(n string, m spec.MCP, local bool) []spec.Violation {
 			add("mcp.auth", f+".headers", "auth: header needs headers")
 		}
 		for _, h := range sortedKeys(m.Headers) {
+			if credHeader.MatchString(h) && !placeholder.MatchString(m.Headers[h]) {
+				add("mcp.auth", f+".headers", fmt.Sprintf("header %s holds a literal credential: put it in secrets and use ${NAME}", h))
+			}
 			for _, ph := range placeholder.FindAllStringSubmatch(m.Headers[h], -1) {
 				if !slices.Contains(m.Secrets, ph[1]) {
 					add("mcp.auth", f+".headers", fmt.Sprintf("header %s uses ${%s}, which is not in secrets", h, ph[1]))
@@ -79,12 +87,17 @@ func mcpKindRules(n string, m spec.MCP, local bool) []spec.Violation {
 			add("mcp.env-secret", f+".env", fmt.Sprintf("%q is not an environment variable name", k))
 		case slices.Contains(m.Secrets, k):
 			add("mcp.env-secret", f+".env", fmt.Sprintf("%s is also a secret: set it only in secrets", k))
+		case strings.Contains(m.Env[k], "$"):
+			add("mcp.env-secret", f+".env", fmt.Sprintf("%s: env values are literal, $ is not expanded: pass host values through secrets", k))
 		case secretEnv.MatchString(k):
 			add("mcp.env-secret", f+".env", fmt.Sprintf("%s looks like a secret: list it under secrets and give it a source in harness.local.yaml", k))
 		}
 	}
 	return vs
 }
+
+// credHeader names headers that carry credentials and must come from a secret.
+var credHeader = regexp.MustCompile(`(?i)^(authorization|proxy-authorization|cookie|.*-(token|key|secret))$`)
 
 // catalogWarnings suggest hosts for known servers that declare no egress.
 func catalogWarnings(e spec.Harness) []string {

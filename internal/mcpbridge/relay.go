@@ -74,6 +74,19 @@ func NewRelay(cfg RelayConfig) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("/mcp", rp)
-	mux.Handle("/mcp/", rp)
+	mux.Handle("/mcp/", confined(rp))
 	return mux, nil
+}
+
+// confined refuses paths with dot segments, so the injected credential is used only under the upstream's path.
+func confined(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, seg := range strings.Split(r.URL.Path, "/") {
+			if seg == "." || seg == ".." {
+				http.Error(w, "hac relay: path outside the MCP endpoint", http.StatusBadRequest)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
