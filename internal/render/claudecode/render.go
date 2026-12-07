@@ -102,8 +102,8 @@ func Render(r *spec.Resolved, fsys fs.FS) (render.FileSet, []render.Warning, err
 	out[ManagedDir+"/managed-settings.json"] = render.JSON(s)
 
 	servers := map[string]mcpServer{render.HarnessMCP: {Type: "http", URL: render.MCPURL(render.HarnessMCP)}}
-	for name := range e.MCP {
-		servers[name] = mcpServer{Type: "http", URL: render.MCPURL(name)}
+	for name, m := range e.MCP {
+		servers[name] = mcpServer{Type: "http", URL: render.MCPEndpoint(name, m)}
 	}
 	out[ManagedDir+"/managed-mcp.json"] = render.JSON(map[string]any{"mcpServers": servers})
 

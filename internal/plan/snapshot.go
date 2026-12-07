@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -101,11 +102,7 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 		}
 	}
 	for name, m := range e.MCP {
-		v := m.Image
-		if v == "" {
-			v = m.Command
-		}
-		s.MCP[name] = v
+		s.MCP[name] = mcpSummary(name, m, l)
 		local("mcp."+name, "mcp:"+name)
 		if len(m.Secrets) > 0 {
 			s.MCPSecrets[name] = sorted(m.Secrets)
@@ -120,6 +117,21 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 			}
 		}
 		who := "mcp:" + name
+		if m.Kind() == "url" && m.AuthMode() == spec.AuthOAuth {
+			who = "agent:mcp:" + name // the agent connects itself (import design §4.2)
+			hosts := []string{}
+			if m.Network != nil {
+				hosts = append(hosts, *m.Network...)
+			}
+			if u, err := url.Parse(m.URL); err == nil && u.Host != "" {
+				hosts = append(hosts, u.Host)
+			}
+			s.Egress[who] = sorted(hosts)
+			for _, h := range s.Egress[who] {
+				local("mcp."+name, "egress:"+who+":"+h)
+			}
+			continue
+		}
 		if m.Network != nil && len(*m.Network) > 0 {
 			s.Egress[who] = sorted(*m.Network)
 			for _, h := range *m.Network {
@@ -252,6 +264,27 @@ func flatten(s Snapshot) map[string]string {
 		m["auth:"+k] = v
 	}
 	return m
+}
+
+// mcpSummary is the plan line of one server: its kind, source and, for packages, the pin.
+func mcpSummary(name string, m spec.MCP, l *lock.Lock) string {
+	switch m.Kind() {
+	case "image":
+		return "image " + m.Image
+	case "command":
+		return "command " + m.Command
+	case "package":
+		v := "package " + m.Package
+		if l != nil {
+			if pin, ok := l.Packages["mcp:"+name]; ok && pin.Package == m.Package {
+				v += " (" + pin.Version + ")"
+			}
+		}
+		return v
+	case "url":
+		return "url " + m.URL + " auth=" + m.AuthMode()
+	}
+	return ""
 }
 
 // sourceKind names where a secret comes from, never its value.

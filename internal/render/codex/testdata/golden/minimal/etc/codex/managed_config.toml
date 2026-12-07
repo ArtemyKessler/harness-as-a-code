@@ -3,6 +3,7 @@ approval_policy = 'never'
 sandbox_mode = 'danger-full-access'
 forced_login_method = 'chatgpt'
 cli_auth_credentials_store = 'file'
+mcp_oauth_credentials_store = 'file'
 
 [features]
 memories = false
