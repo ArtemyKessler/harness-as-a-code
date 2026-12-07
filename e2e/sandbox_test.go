@@ -128,6 +128,8 @@ network: { egress: [%s], registries: [registry.npmjs.org] }
 volumes: [node_modules]
 mcp:
   echo: { command: ./harness/tools/echo-mcp, secrets: [ECHO_TOKEN], network: ["db.test:5432"], mounts: ["workspace:ro"] }
+  pkg: { package: "npm:@modelcontextprotocol/server-everything@2", network: [] }
+  relay: { url: "https://mcp.test/mcp", auth: header, headers: { X-Token: "${ECHO_TOKEN}" }, secrets: [ECHO_TOKEN], network: [] }
 hooks: { pre_tool: [{ match: Bash, run: ./harness/hooks/check.sh }] }
 workspace: { seed: [local.conf] }
 `, strings.Join(egress, ", "))

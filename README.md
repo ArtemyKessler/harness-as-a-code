@@ -20,7 +20,7 @@ Go 1.24 (`GOTOOLCHAIN=local`).
 ```sh
 hac init        # стартовый harness.yaml
 hac validate    # схема, политики, harness.lock
-hac lock        # закрепить версии агентов, digest образов MCP, git-скиллы
+hac lock        # закрепить версии агентов, digest образов MCP, пакеты MCP, git-скиллы
 hac plan        # что изменится в окружении агента
 ```
 
@@ -55,6 +55,40 @@ hac down [--volumes]      # остановить; именованные том�
 - **Коммиты от имени человека.** Агент коммитит в клоне с git-идентичностью хоста, а пушит человек с хоста, после `hac fetch` и ревью. Коммит агента получает трейлеры `Harness-Agent: <агент> <версия>`, `Harness-Lock: <sha256 harness.lock>` и, если есть личный слой, `Harness-Local`. Хуки репозитория по-прежнему работают: их вызывает диспетчер hac.
 
 Сгенерированное лежит в `.hac/` (compose, Envoy, Dockerfile, нативные конфиги агентов) и `.devcontainer/hac/devcontainer.json`. Оба каталога добавлены в `.gitignore`, руками их не правят: `drift` это заметит. Состояние песочницы (CA, ключи SSH, секреты, ключи входа) хранится в `$XDG_CACHE_HOME/hac/<проект>/`.
+
+## Серверы MCP
+
+У каждого MCP задан ровно один источник: `image`, `command`, `package` или `url`.
+
+```yaml
+mcp:
+  db:     { image: ghcr.io/acme/db-mcp@sha256:…, secrets: [DB_URL], network: ["db.internal:5432"] }
+  tools:  { command: ./harness/tools/tools-mcp, mounts: ["workspace:ro"] }
+  github: { package: "npm:@modelcontextprotocol/server-github@2", args: [--toolsets, repos],
+            env: { GITHUB_HOST: github.com }, secrets: [GITHUB_TOKEN], network: [api.github.com] }
+  fetch:  { package: "pypi:mcp-server-fetch>=2025.1", bin: mcp-server-fetch, network: ["*.example.org"] }
+  sentry: { url: https://mcp.sentry.dev/mcp, auth: header, headers: { Authorization: "Bearer ${SENTRY_TOKEN}" }, secrets: [SENTRY_TOKEN] }
+  linear: { url: https://mcp.linear.app/mcp, auth: oauth }
+```
+
+- **`package`** — пакет npm (`npm:<имя>@<диапазон semver>`) или PyPI (`pypi:<имя><спецификатор PEP 440>`) в своём контейнере, как и остальные MCP. `hac lock` закрепляет точную версию и всё дерево зависимостей: пишет `harness/locks/mcp-<имя>/` (`package.json` и `package-lock.json` для npm, `requirements.txt` с хешами для PyPI) и хеши этих файлов в `harness.lock`; эти файлы коммитят. Образ собирается из лок-файлов (`npm ci`, `uv pip install --require-hashes`), поэтому для `hac lock` на хосте нужны `npm` или `uv`. В личном слое допустима только точная версия (`@1.2.3`, `==1.2.3`). `args` и `env` передаются серверу, исполняемый файл пакета можно выбрать через `bin`.
+- **`url`** — удалённый MCP по https. `auth: none` или `auth: header`: агент ходит к локальному релею `mcp-<имя>`, а релей ходит наружу через свой Envoy (хост из `url` уже в его egress) и сам добавляет заголовки; `${ИМЯ}` берётся из секрета этого MCP, так что агент токена не видит. `auth: oauth`: сервер прописывается агентам напрямую, его хост добавляется в egress агента (поэтому только в `harness.yaml`), а вход делает сам агент:
+
+  ```sh
+  hac mcp login claude-code linear   # ссылка для входа; токен ложится в том входа агента и переживает hac down/up
+  hac auth status                    # среди прочего: какие удалённые MCP ещё ждут входа
+  ```
+
+  Остаточный риск тот же, что у входа по подписке: токен лежит в томе входа, и его может прочитать агент и код проекта.
+- **Сеть.** У MCP сеть закрыта, пока не объявлена `network`. Для известных серверов `plan` предупреждает, если `network` не задана, и подсказывает хосты из встроенного каталога. Что прокси уже отказал, показывает
+
+  ```sh
+  hac egress suggest [--since 24h] [--write]
+  ```
+
+  Он читает отказы из `.hac/logs/proxy/` и предлагает строки вида `mcp.<имя>.network: <хост>` (или `network.egress` для агента). С `--write` дописывает их: для командного MCP в `harness.yaml`, для личного в `harness.local.yaml`. Сам hac сеть не открывает никогда: правку смотрит и коммитит человек.
+
+Ручная приёмка (настоящий OAuth-вход в CI не проверить): удалённый MCP с `auth: oauth` через `hac mcp login` в Claude Code и в Codex, вызов его инструмента, затем `hac down`/`hac up` без повторного входа; Claude Code берёт токен для сервера из managed-конфига (`managed-mcp.json`), а не только из своего; Codex пишет токены MCP через ссылку `~/.codex/.credentials.json` в том входа и не заменяет её своим файлом (иначе токены теряются при пересоздании контейнера).
 
 ## Вход агентов
 
@@ -138,7 +172,7 @@ hac logs --json                   # строки OTel
 
 ### Живые тесты
 
-`make e2e` поднимает песочницу из `e2e/testdata/repo` и проверяет сеть, мост MCP, секреты, изоляцию клона агента, синхронизацию и `hac fetch`, защиту харнесса в клоне, дрейф, SSH, тома, запросы на изменение, журнал, трейлеры коммитов и вход агентов (ключ из файла, том входа профиля `e2e-test`, хосты входа; настоящего входа нет). Переменные окружения:
+`make e2e` поднимает песочницу из `e2e/testdata/repo` и проверяет сеть, мост MCP, секреты, MCP из пакета npm, релей удалённого MCP с заголовком, `hac egress suggest`, изоляцию клона агента, синхронизацию и `hac fetch`, защиту харнесса в клоне, дрейф, SSH, тома, запросы на изменение, журнал, трейлеры коммитов и вход агентов (ключ из файла, том входа профиля `e2e-test`, хосты входа; настоящего входа нет). Переменные окружения:
 
 - `HAC_E2E_INTERNET=1` — ещё и доступ к реестру через перехват TLS (нужен прямой интернет из контейнеров);
 - `HAC_E2E_PROXY_CA=<файл>` — для окружений, где интернет доступен только через HTTPS-прокси на loopback с перехватом TLS и без зеркал Debian: тесты берут подготовленную базу `e2e/testdata/prepared-base.Dockerfile` и пробрасывают прокси в сборки;
