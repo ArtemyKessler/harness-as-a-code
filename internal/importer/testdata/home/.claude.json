@@ -1,0 +1,16 @@
+{
+  "numStartups": 12,
+  "mcpServers": {
+    "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" }
+  },
+  "projects": {
+    "/work/app": {
+      "mcpServers": {
+        "notes": { "command": "uvx", "args": ["mcp-notes", "--dir", "/home/u/notes"], "env": { "NOTES_API_KEY": "nk-literal-value-123" } }
+      }
+    },
+    "/work/other": {
+      "mcpServers": { "secretproj": { "command": "npx", "args": ["-y", "other-mcp"] } }
+    }
+  }
+}

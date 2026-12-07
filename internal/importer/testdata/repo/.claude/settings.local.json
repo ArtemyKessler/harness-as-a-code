@@ -1,0 +1,4 @@
+{
+  "permissions": { "allow": ["mcp__notes__search", "Bash(make deploy)"] },
+  "model": "sonnet"
+}

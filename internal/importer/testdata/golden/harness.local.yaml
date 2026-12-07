@@ -1,0 +1,18 @@
+# личный слой hac import (не коммитится)
+
+version: 1
+model:
+  # from .claude/settings.local.json: model
+  claude-code: sonnet
+  # from ~/.codex/config.toml: model
+  codex: gpt-5.5-codex
+secrets:
+  # from .codex/config.toml: docs
+  DOCS_TOKEN: {env: DOCS_TOKEN}
+  # from .mcp.json: github
+  GITHUB_PERSONAL_ACCESS_TOKEN: {env: GITHUB_TOKEN}
+  # from ~/.claude.json: notes
+  # значение было записано в источнике: положите его в keychain (см. hac-import-report.md)
+  NOTES_API_KEY: {keychain: {service: hac, account: NOTES_API_KEY}}
+  # from ~/.codex/config.toml: search
+  SEARCH_KEY: {env: SEARCH_KEY}

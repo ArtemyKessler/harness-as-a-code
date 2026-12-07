@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/importer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	resolvers "github.com/ArtemyKessler/harness-as-a-code/internal/lock/resolve"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
@@ -67,6 +69,8 @@ type Deps struct {
 	// HostCmd runs a host command and returns its stdout (keychain secret sources).
 	HostCmd func(ctx context.Context, name string, args ...string) ([]byte, error)
 	GOOS    string
+	// ImportRegistry answers package versions for hac import (nil: offline).
+	ImportRegistry importer.Registry
 }
 
 // Run executes hac with real resolvers and returns the process exit code.
@@ -94,7 +98,8 @@ func DefaultDeps() Deps {
 		HostCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, name, args...).Output()
 		},
-		GOOS: runtime.GOOS,
+		GOOS:           runtime.GOOS,
+		ImportRegistry: importer.HTTPRegistry(&http.Client{Timeout: 20 * time.Second}, "", ""),
 	}
 }
 
@@ -280,6 +285,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addAuthCommands(root, authCmd, &dir, d, stdout, stderr)
 	addMCPCommands(root, &dir, d, stdout, stderr)
 	addEgress(root, &dir, d, stdout, stderr)
+	addImport(root, &dir, d, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError
@@ -409,7 +415,7 @@ func writeRender(out string, files map[string]render.FileSet, snap plan.Snapshot
 }
 
 func initRepo(dir string, stdout io.Writer) error {
-	guard := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": guardCommand}}}}
+	guard := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": render.GuardCommand}}}}
 	hooksDoc := render.JSON(map[string]any{"hooks": map[string]any{"SessionStart": guard}})
 	files := map[string][]byte{
 		"harness.yaml":          []byte(initHarness),

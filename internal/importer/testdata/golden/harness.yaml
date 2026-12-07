@@ -1,0 +1,59 @@
+# черновик hac import: проверьте и закоммитьте
+
+version: 1
+agents:
+  claude-code: {version: 2.x}
+  codex: {version: 0.x}
+network:
+  egress: [api.anthropic.com, api.openai.com]
+mcp:
+  # from .codex/config.toml: docs
+  docs:
+    url: https://mcp.example.com/mcp
+    auth: header
+    headers: {Authorization: 'Bearer ${DOCS_TOKEN}'}
+    secrets: [DOCS_TOKEN]
+    network: []
+  # from .mcp.json: github
+  github:
+    package: npm:@modelcontextprotocol/server-github@^2
+    args: [--toolsets, repos]
+    secrets: [GITHUB_PERSONAL_ACCESS_TOKEN]
+    network: [api.github.com]
+  # from ~/.claude.json (personal): linear
+  linear:
+    url: https://mcp.linear.app/mcp
+    auth: oauth
+    network: []
+  # from ~/.claude.json (personal): notes
+  notes:
+    package: pypi:mcp-notes>=1,<2
+    args: [--dir, /home/u/notes]
+    secrets: [NOTES_API_KEY]
+    network: []
+  # from ~/.codex/config.toml (personal): search
+  search:
+    url: https://search.example.com/mcp
+    auth: header
+    headers: {X-Key: '${SEARCH_KEY}'}
+    secrets: [SEARCH_KEY]
+    network: []
+  # from .mcp.json: tools
+  tools:
+    command: ./harness/tools/tools-mcp
+    args: [--quiet]
+    network: []
+permissions:
+  allow: [Bash(npm test), mcp__github__get_issue, mcp__notes__search]
+  deny: [Bash(rm -rf *)]
+hooks:
+  pre_tool:
+    # from .claude/settings.json: hooks.PreToolUse
+    - {match: Bash, run: ./harness/hooks/pre_tool-1.sh}
+model:
+  # from .claude/settings.json: model
+  claude-code: opus
+  # from .codex/config.toml: model
+  codex: gpt-5.5
+workspace:
+  seed: [local.conf]
