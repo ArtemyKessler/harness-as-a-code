@@ -10,7 +10,7 @@ import (
 
 func TestSettingsPermissions(t *testing.T) {
 	src := Sources{
-		Team: Settings{Allow: []string{"Bash(npm test)", "Bash(*)"}, Deny: []string{"Bash(rm -rf *)"}, Ask: []string{"Bash(git push)"}},
+		Team:     Settings{Allow: []string{"Bash(npm test)", "Bash(*)"}, Deny: []string{"Bash(rm -rf *)"}, Ask: []string{"Bash(git push)"}},
 		Personal: Settings{Allow: []string{"mcp__mine__search", "mcp__moved__get", "Bash(make deploy)"}, Deny: []string{"WebFetch"}},
 	}
 	servers := []Placed{{Translated: Translated{Name: "mine"}, Layer: Personal}, {Translated: Translated{Name: "moved"}, Layer: Team, Moved: true}}

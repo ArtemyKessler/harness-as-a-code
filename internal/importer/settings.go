@@ -82,7 +82,9 @@ func registries(repo fs.FS) []string {
 // ConvertSettings translates permissions, hooks, models, registries and agent versions (§5.3).
 func ConvertSettings(src Sources, servers []Placed, repo fs.FS, versions AgentVersions) SettingsDraft {
 	d := SettingsDraft{Model: map[Layer]map[string]string{}, Agents: map[string]spec.Agent{}, Comments: map[string]string{}}
-	note := func(o Origin, format string, a ...any) { d.Notes = append(d.Notes, Note{Origin: o, Text: fmt.Sprintf(format, a...)}) }
+	note := func(o Origin, format string, a ...any) {
+		d.Notes = append(d.Notes, Note{Origin: o, Text: fmt.Sprintf(format, a...)})
+	}
 
 	layerOf := map[string]Placed{}
 	for _, p := range servers {
