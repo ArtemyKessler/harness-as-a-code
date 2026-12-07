@@ -1,0 +1,12 @@
+package policy
+
+// Heuristics shared with hac import (import design §5.2).
+
+// SecretLiteral reports whether a value looks like a credential (a known token format).
+func SecretLiteral(v string) bool { return containsSecret([]byte(v)) }
+
+// SecretEnvName reports whether an environment variable name looks like it holds a secret.
+func SecretEnvName(name string) bool { return secretEnv.MatchString(name) }
+
+// CredentialHeader reports whether an HTTP header carries credentials and must come from a secret.
+func CredentialHeader(name string) bool { return credHeader.MatchString(name) }
