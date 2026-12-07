@@ -16,7 +16,8 @@ type Options struct {
 
 // Generate pins everything external or executable in the team layer. prev may be nil; without
 // Upgrade its pins are kept while they still match the declaration, so no network is needed.
-func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Options) (*Lock, error) {
+// The returned map holds lockfiles (repo path → content) that hac lock must write.
+func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Options) (*Lock, map[string][]byte, error) {
 	if prev == nil {
 		prev = &Lock{}
 	}
@@ -28,7 +29,9 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		Images:      map[string]ImagePin{},
 		Skills:      map[string]SkillPin{},
 		Files:       map[string]string{},
+		Packages:    map[string]PackagePin{},
 	}
+	out := map[string][]byte{}
 
 	for _, a := range keys(t.Agents) {
 		pkg := AgentPackages[a]
@@ -42,25 +45,33 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		if opt.Upgrade || current == "" || !satisfies(rng, current) {
 			var err error
 			if versions, err = res.Versions(pkg); err != nil {
-				return nil, fmt.Errorf("%s: %w", pkg, err)
+				return nil, nil, fmt.Errorf("%s: %w", pkg, err)
 			}
 		}
 		v, err := PickVersion(rng, versions, current, opt.Upgrade)
 		if err != nil {
-			return nil, fmt.Errorf("agents.%s (%s): %w", a, pkg, err)
+			return nil, nil, fmt.Errorf("agents.%s (%s): %w", a, pkg, err)
 		}
 		l.Agents[a] = AgentPin{Range: rng, Package: pkg, Version: v}
 	}
 
 	for _, name := range keys(t.MCP) {
 		m := t.MCP[name]
-		if m.Command != "" {
+		switch m.Kind() {
+		case "command":
 			p := path.Clean(m.Command)
 			h, err := HashFile(fsys, p)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			l.Files[p] = h
+			continue
+		case "package":
+			if err := pinPackage(l, out, name, m.Package, fsys, prev, res, opt.Upgrade); err != nil {
+				return nil, nil, err
+			}
+			continue
+		case "url":
 			continue
 		}
 		key := "mcp:" + name
@@ -69,14 +80,14 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		case strings.Contains(m.Image, "@sha256:"):
 			pin.Digest = m.Image[strings.LastIndex(m.Image, "@")+1:]
 			if !digestRe.MatchString(pin.Digest) {
-				return nil, fmt.Errorf("mcp.%s image %s: malformed sha256 digest", name, m.Image)
+				return nil, nil, fmt.Errorf("mcp.%s image %s: malformed sha256 digest", name, m.Image)
 			}
 		case !opt.Upgrade && prev.Images[key].Ref == m.Image && prev.Images[key].Digest != "":
 			pin.Digest = prev.Images[key].Digest
 		default:
 			d, err := res.Digest(m.Image)
 			if err != nil {
-				return nil, fmt.Errorf("mcp.%s image %s: %w", name, m.Image, err)
+				return nil, nil, fmt.Errorf("mcp.%s image %s: %w", name, m.Image, err)
 			}
 			pin.Digest = d
 		}
@@ -87,7 +98,7 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		p := path.Clean(t.Runtime.Base)
 		h, err := HashFile(fsys, p)
 		if err != nil {
-			return nil, fmt.Errorf("runtime.base: %w", err)
+			return nil, nil, fmt.Errorf("runtime.base: %w", err)
 		}
 		pin := ImagePin{Ref: p, Dockerfile: h}
 		if old := prev.Images["runtime"]; old.Dockerfile == h {
@@ -100,7 +111,7 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		p := path.Clean(h.Run)
 		sum, err := HashFile(fsys, p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		l.Files[p] = sum
 	}
@@ -112,7 +123,7 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		if !spec.IsRemote(s) {
 			h, err := HashTree(fsys, s)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			l.Files[s] = h
 			continue
@@ -123,18 +134,61 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		}
 		url, ref, err := SplitGitRef(s)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		commit, h, err := res.Git(url, ref)
 		if err != nil {
-			return nil, fmt.Errorf("skill %s: %w", s, err)
+			return nil, nil, fmt.Errorf("skill %s: %w", s, err)
 		}
 		l.Skills[s] = SkillPin{Commit: commit, SHA256: h}
 	}
-	return l, nil
+	return l, out, nil
 }
 
 func satisfies(rng, v string) bool {
 	_, err := PickVersion(rng, nil, v, false)
 	return err == nil
+}
+
+// pinPackage keeps the previous pin while the declaration is unchanged and its lockfiles are
+// intact; otherwise it resolves the package and returns fresh lockfiles in out.
+func pinPackage(l *Lock, out map[string][]byte, name, decl string, fsys fs.FS, prev *Lock, res Resolvers, upgrade bool) error {
+	p, err := spec.ParsePackage(decl)
+	if err != nil {
+		return fmt.Errorf("mcp.%s: %w", name, err)
+	}
+	key, dir := "mcp:"+name, LockDir(name)
+	if old, ok := prev.Packages[key]; ok && !upgrade && old.Package == decl {
+		intact := true
+		for _, f := range LockFiles(p.Eco) {
+			fp := dir + "/" + f
+			if h, err := HashFile(fsys, fp); err != nil || h != prev.Files[fp] {
+				intact = false
+			}
+		}
+		if intact {
+			l.Packages[key] = old
+			for _, f := range LockFiles(p.Eco) {
+				l.Files[dir+"/"+f] = prev.Files[dir+"/"+f]
+			}
+			return nil
+		}
+	}
+	if res.Package == nil {
+		return fmt.Errorf("mcp.%s: no package resolver", name)
+	}
+	v, files, err := res.Package(p)
+	if err != nil {
+		return fmt.Errorf("mcp.%s (%s): %w", name, decl, err)
+	}
+	for _, f := range LockFiles(p.Eco) {
+		b, ok := files[f]
+		if !ok {
+			return fmt.Errorf("mcp.%s: resolver returned no %s", name, f)
+		}
+		out[dir+"/"+f] = b
+		l.Files[dir+"/"+f] = HashBytes(b)
+	}
+	l.Packages[key] = PackagePin{Package: decl, Version: v}
+	return nil
 }

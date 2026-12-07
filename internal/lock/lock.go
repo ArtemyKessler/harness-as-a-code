@@ -16,12 +16,30 @@ import (
 const FileName = "harness.lock"
 
 type Lock struct {
-	LockVersion int                 `json:"lockVersion"`
-	Hac         string              `json:"hac"`
-	Agents      map[string]AgentPin `json:"agents"`
-	Images      map[string]ImagePin `json:"images"` // "mcp:<name>", "runtime"
-	Skills      map[string]SkillPin `json:"skills"` // git+… entry from the declaration
-	Files       map[string]string   `json:"files"`  // repo path → "sha256:<hex>"
+	LockVersion int                   `json:"lockVersion"`
+	Hac         string                `json:"hac"`
+	Agents      map[string]AgentPin   `json:"agents"`
+	Images      map[string]ImagePin   `json:"images"`             // "mcp:<name>", "runtime"
+	Skills      map[string]SkillPin   `json:"skills"`             // git+… entry from the declaration
+	Files       map[string]string     `json:"files"`              // repo path → "sha256:<hex>"
+	Packages    map[string]PackagePin `json:"packages,omitempty"` // "mcp:<name>"
+}
+
+// PackagePin is the exact version of a package MCP; its dependency tree is in LockDir.
+type PackagePin struct {
+	Package string `json:"package"` // the declared reference
+	Version string `json:"version"`
+}
+
+// LockDir holds the dependency lockfiles of package MCP name.
+func LockDir(name string) string { return "harness/locks/mcp-" + name }
+
+// LockFiles are the files LockDir holds for an ecosystem.
+func LockFiles(eco string) []string {
+	if eco == "pypi" {
+		return []string{"requirements.txt"}
+	}
+	return []string{"package-lock.json", "package.json"}
 }
 
 type AgentPin struct {
@@ -114,6 +132,11 @@ func (l *Lock) Check() []spec.Violation {
 		}
 		if !digestRe.MatchString(l.Skills[k].SHA256) {
 			bad("skills."+k+".sha256", "not a sha256 hash")
+		}
+	}
+	for _, k := range keys(l.Packages) {
+		if l.Packages[k].Version == "" {
+			bad("packages."+k+".version", "missing version")
 		}
 	}
 	for _, k := range keys(l.Files) {

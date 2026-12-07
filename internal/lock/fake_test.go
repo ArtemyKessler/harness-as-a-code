@@ -3,6 +3,8 @@ package lock
 import (
 	"fmt"
 	"testing/fstest"
+
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
 type fakes struct {
@@ -11,7 +13,8 @@ type fakes struct {
 	trees    map[string]fstest.MapFS // "url@ref" → tree
 	commits  map[string]string
 	calls    map[string]int
-	fail     string // resolver name that fails: "versions", "digest", "git"
+	fail     string            // resolver name that fails: "versions", "digest", "git", "package"
+	pkgs     map[string]string // package name → version the fake resolves
 }
 
 func newFakes() *fakes {
@@ -26,6 +29,7 @@ func newFakes() *fakes {
 		},
 		commits: map[string]string{"https://github.com/acme/team-skills@v1.4": hex64[:40]},
 		calls:   map[string]int{},
+		pkgs:    map[string]string{"x": "1.4.2", "y": "2.0.1"},
 	}
 }
 
@@ -48,6 +52,17 @@ func (f *fakes) resolvers() Resolvers {
 				return "", fmt.Errorf("no such image")
 			}
 			return d, nil
+		},
+		Package: func(p spec.Package) (string, map[string][]byte, error) {
+			f.calls["package"]++
+			if f.fail == "package" {
+				return "", nil, fmt.Errorf("npm not found")
+			}
+			v := f.pkgs[p.Name]
+			if p.Eco == "pypi" {
+				return v, map[string][]byte{"requirements.txt": []byte(p.Name + "==" + v + " --hash=sha256:00\n")}, nil
+			}
+			return v, map[string][]byte{"package.json": []byte(`{"dependencies":{"` + p.Name + `":"` + v + `"}}`), "package-lock.json": []byte(`{"v":"` + v + `"}`)}, nil
 		},
 		Git: func(url, ref string) (string, string, error) {
 			f.calls["git"]++

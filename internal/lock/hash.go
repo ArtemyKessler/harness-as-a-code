@@ -16,8 +16,13 @@ func HashFile(fsys fs.FS, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return HashBytes(b), nil
+}
+
+// HashBytes is "sha256:<hex>" of b.
+func HashBytes(b []byte) string {
 	sum := sha256.Sum256(b)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // HashTree hashes every file under dir: sorted lines "<relative path>\x00<file sha256>\n".

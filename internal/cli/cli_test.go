@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
 const okYAML = "version: 1\nagents: { claude-code: { version: \"2.x\" }, codex: { version: \"0.x\" } }\nmcp:\n  github: { image: \"ghcr.io/x@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", network: [api.github.com] }\npermissions: { allow: [\"Bash(npm test)\"] }\nnetwork: { egress: [api.anthropic.com] }\n"
@@ -39,6 +40,9 @@ func fakeDeps() Deps {
 		},
 		Digest: func(string) (string, error) { return "sha256:" + strings.Repeat("a", 64), nil },
 		Git:    func(string, string) (string, string, error) { return "", "", fmt.Errorf("no git in tests") },
+		Package: func(p spec.Package) (string, map[string][]byte, error) {
+			return "1.4.2", map[string][]byte{"package.json": []byte("{}\n"), "package-lock.json": []byte("{\"lockfileVersion\":3}\n")}, nil
+		},
 	}}
 }
 
@@ -185,6 +189,17 @@ func TestLockCreatesFile(t *testing.T) {
 	second, _ := os.ReadFile(filepath.Join(dir, "harness.lock"))
 	if !bytes.Equal(first, second) {
 		t.Fatal("lock not idempotent")
+	}
+}
+
+func TestLockWritesPackageLockfiles(t *testing.T) {
+	dir := locked(t, map[string]string{"harness.yaml": strings.Replace(okYAML, "mcp:\n", "mcp:\n  gh: { package: \"npm:x@^1\", network: [] }\n", 1)})
+	b, err := os.ReadFile(filepath.Join(dir, "harness", "locks", "mcp-gh", "package-lock.json"))
+	if err != nil || string(b) != "{\"lockfileVersion\":3}\n" {
+		t.Fatalf("lockfile %q %v", b, err)
+	}
+	if code, out, _ := run("-C", dir, "validate"); code != 0 {
+		t.Fatalf("validate after lock: %d %s", code, out)
 	}
 }
 
