@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "everything": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything@2"] },
+    "tools": { "command": "./harness/tools/tools-mcp", "args": ["--quiet"], "env": { "TOOLS_TOKEN": "${TOOLS_TOKEN}" } }
+  }
+}

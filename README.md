@@ -19,6 +19,7 @@ Go 1.24 (`GOTOOLCHAIN=local`).
 
 ```sh
 hac init        # стартовый harness.yaml
+hac import      # черновики harness.yaml из существующих конфигов Claude Code и Codex
 hac validate    # схема, политики, harness.lock
 hac lock        # закрепить версии агентов, digest образов MCP, пакеты MCP, git-скиллы
 hac plan        # что изменится в окружении агента
@@ -89,6 +90,29 @@ mcp:
   Он читает отказы из `.hac/logs/proxy/` и предлагает строки вида `mcp.<имя>.network: <хост>` (или `network.egress` для агента). С `--write` дописывает их: для командного MCP в `harness.yaml`, для личного в `harness.local.yaml`. Сам hac сеть не открывает никогда: правку смотрит и коммитит человек.
 
 Ручная приёмка (настоящий OAuth-вход в CI не проверить): удалённый MCP с `auth: oauth` через `hac mcp login` в Claude Code и в Codex, вызов его инструмента, затем `hac down`/`hac up` без повторного входа; Claude Code берёт токен для сервера из managed-конфига (`managed-mcp.json`), а не только из своего; Codex пишет токены MCP через ссылку `~/.codex/.credentials.json` в том входа и не заменяет её своим файлом (иначе токены теряются при пересоздании контейнера).
+
+## Импорт существующего проекта
+
+```sh
+hac import [--home <каталог>] [--force] [--non-interactive] [--offline]
+```
+
+`hac import` собирает черновики `harness.yaml` и `harness.local.yaml` из того, что уже настроено для Claude Code и Codex. Исходные файлы он не меняет и не удаляет.
+
+| Откуда | Куда |
+|---|---|
+| `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, `.codex/hooks.json` | `harness.yaml` |
+| `.claude/settings.local.json`, `~/.claude.json` (общие серверы и серверы этого проекта), `~/.claude/settings.json`, `~/.codex/config.toml` | `harness.local.yaml` |
+| `~/.claude/CLAUDE.md`, `~/.claude/skills/*`, `~/.codex/AGENTS.md`, `~/.agents/skills/*` | по вопросу в терминале: копия в `harness/local/` и ссылка в личном слое |
+| `CLAUDE.md`, `AGENTS.md`, skills, команды и агенты в репозитории | остаются на месте: агенты читают их сами |
+
+- **MCP.** `npx`/`bunx`/`pnpm dlx` становятся `package: npm:…`, `uvx`/`pipx run` — `package: pypi:…`, `docker run` — `image`, скрипт из репозитория — `command`, `url` — удалённый сервер (`auth: header`, если есть заголовки; `auth: oauth` для известных OAuth-серверов). Версию пакета без версии import берёт из реестра (`^<мажорная>` для команды, точную для личного слоя; `--offline` — без сети). Один сервер из нескольких источников сливается: проект важнее Claude, Claude важнее Codex.
+- **Секреты.** `${VAR}` становится секретом с источником `{env: VAR}`. Значение, записанное в источнике прямо, в черновик и отчёт не попадает: в личном слое появляется заготовка `keychain`, а отчёт даёт команду, которой его туда положить. Личный сервер с секретом или OAuth import предлагает перенести в командный черновик (без терминала переносит), иначе черновик не прошёл бы validate.
+- **Остальное.** `permissions.allow`/`deny` переносятся, `ask` — в отчёт. Хуки `PreToolUse` становятся скриптами `harness/hooks/pre_tool-<n>.sh` (личные — в `harness/local/hooks/`). `model` переносится в слой своего источника. `network.registries` угадываются по файлам репозитория (`package-lock.json`, `go.mod`, `pyproject.toml`, `Cargo.toml`…). Неотслеживаемые файлы import предлагает добавить в `workspace.seed`, файлы, похожие на секреты, не предлагает.
+- **Отчёт** `hac-import-report.md`: что перенесено, что с оговорками, что нет, куда положить значения секретов, нарушения `validate` на черновиках, какие файлы в песочнице больше не действуют (их стоит удалить в том же PR, оставив в `.claude/settings.json` и `.codex/hooks.json` только хук hac), и следующие шаги: `hac lock`, `hac plan`, `hac up`, `hac mcp login`, `hac egress suggest`.
+- Если `harness.yaml` уже есть, import отказывается; с `--force` пишет `harness.import.yaml` и `harness.local.import.yaml` рядом. Скрипт command-MCP вне `harness/` остаётся на старом пути: отчёт даёт `git mv` в `harness/tools/`, до переноса черновик не пройдёт validate.
+
+Ручная приёмка: импорт настоящего проекта, затем `hac lock`, `hac plan` и `hac up`; проверить отчёт, секреты в keychain и что ни одно значение секрета не попало в черновики.
 
 ## Вход агентов
 
@@ -172,7 +196,7 @@ hac logs --json                   # строки OTel
 
 ### Живые тесты
 
-`make e2e` поднимает песочницу из `e2e/testdata/repo` и проверяет сеть, мост MCP, секреты, MCP из пакета npm, релей удалённого MCP с заголовком, `hac egress suggest`, изоляцию клона агента, синхронизацию и `hac fetch`, защиту харнесса в клоне, дрейф, SSH, тома, запросы на изменение, журнал, трейлеры коммитов и вход агентов (ключ из файла, том входа профиля `e2e-test`, хосты входа; настоящего входа нет). Переменные окружения:
+`make e2e` поднимает песочницу из `e2e/testdata/repo` и проверяет сеть, мост MCP, секреты, MCP из пакета npm, релей удалённого MCP с заголовком, `hac egress suggest`, `hac import` (черновики проходят `lock`, `validate` и `plan`), изоляцию клона агента, синхронизацию и `hac fetch`, защиту харнесса в клоне, дрейф, SSH, тома, запросы на изменение, журнал, трейлеры коммитов и вход агентов (ключ из файла, том входа профиля `e2e-test`, хосты входа; настоящего входа нет). Переменные окружения:
 
 - `HAC_E2E_INTERNET=1` — ещё и доступ к реестру через перехват TLS (нужен прямой интернет из контейнеров);
 - `HAC_E2E_PROXY_CA=<файл>` — для окружений, где интернет доступен только через HTTPS-прокси на loopback с перехватом TLS и без зеркал Debian: тесты берут подготовленную базу `e2e/testdata/prepared-base.Dockerfile` и пробрасывают прокси в сборки;
