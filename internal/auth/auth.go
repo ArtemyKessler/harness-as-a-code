@@ -82,6 +82,15 @@ func CredFile(agent string) (link, target string) {
 	return path.Join(agentHome, f[0]), path.Join(VolumeDir, agent, f[1])
 }
 
+// MCPCredFile is where an agent keeps remote MCP OAuth tokens when they are not in CredFile
+// (Codex: mcp_oauth_credentials_store = "file"); ok is false when CredFile holds them.
+func MCPCredFile(agent string) (link, target string, ok bool) {
+	if agent != "codex" {
+		return "", "", false
+	}
+	return path.Join(agentHome, ".codex/.credentials.json"), path.Join(VolumeDir, agent, ".credentials.json"), true
+}
+
 // CredRel returns the credentials file relative to the agent's home and to its login volume.
 func CredRel(agent string) (home, volume string) {
 	f := credFiles[agent]

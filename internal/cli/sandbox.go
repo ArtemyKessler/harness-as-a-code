@@ -218,12 +218,16 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 	var mcps []sandbox.MCPService
 	for _, name := range sortedKeys(e.MCP) {
 		m := e.MCP[name]
-		svc := sandbox.MCPService{Name: name, Secrets: slices.Clone(m.Secrets)}
+		if m.Kind() == "url" && m.AuthMode() == spec.AuthOAuth {
+			continue // the agent connects itself; no container
+		}
+		svc := sandbox.MCPService{Name: name, Secrets: slices.Clone(m.Secrets), Env: m.Env}
 		for _, mt := range m.Mounts {
 			svc.Workspace = strings.TrimPrefix(mt, "workspace:")
 		}
-		mi := sandbox.MCPImage{Runtime: version.RuntimeImage}
-		if m.Image != "" {
+		mi := sandbox.MCPImage{Kind: m.Kind(), Runtime: version.RuntimeImage, Args: m.Args, Bin: m.Bin}
+		switch m.Kind() {
+		case "image":
 			ref := m.Image
 			if !strings.Contains(ref, "@sha256:") {
 				ref += "@" + l.Images["mcp:"+name].Digest
@@ -234,11 +238,37 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 				return nil, err
 			}
 			mi.From, mi.Command = ref, cmd
-		} else {
+		case "command":
 			svc.Command = true
 			cmd := path.Clean(m.Command)
 			svc.HostFiles = []string{hostFileOf(cmd)}
 			mi.From, mi.Command = base, []string{render.HostRepoPath(cmd)}
+		case "package":
+			pkg, err := spec.ParsePackage(m.Package)
+			if err != nil {
+				return nil, err
+			}
+			mi.Package, mi.From = pkg, base
+			if pkg.Eco == "pypi" {
+				mi.From = sandbox.UVImage
+			}
+			if pin, ok := l.Packages["mcp:"+name]; ok && r.Origin["mcp."+name] == spec.LayerTeam {
+				mi.Version, mi.Locked, mi.Context = pin.Version, true, "mcp-"+name
+				var sums []string
+				for _, f := range lock.LockFiles(pkg.Eco) {
+					sums = append(sums, l.Files[lock.LockDir(name)+"/"+f])
+					b, err := fs.ReadFile(fsys, lock.LockDir(name)+"/"+f)
+					if err != nil {
+						return nil, err
+					}
+					pr.gen[".hac/build/mcp-"+name+"/"+f] = b
+				}
+				mi.LockSum = lock.HashBytes([]byte(strings.Join(sums, "\n")))
+			} else {
+				mi.Version = strings.TrimPrefix(pkg.Spec, "==") // personal: exact (policy local.unpinned)
+			}
+		case "url":
+			mi.Upstream, mi.Headers = m.URL, m.Headers
 		}
 		df, err := sandbox.MCPDockerfile(mi)
 		if err != nil {
@@ -263,7 +293,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		HostFiles: hookHostFiles(e.Hooks), Git: gl, Volumes: e.Volumes, Agents: agentNames,
 		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
 		LockHash: sha(pr.lockBytes), LocalHash: localHash(p.root), AgentVersions: agentVersions,
-		Auth: auth.Effective(e),
+		Auth: auth.Effective(e), OAuth: len(sandbox.OAuthMCPs(e)) > 0,
 	})
 	if err != nil {
 		return nil, err

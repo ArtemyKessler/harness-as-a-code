@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 
@@ -54,9 +55,20 @@ func Components(r *spec.Resolved) ([]Component, error) {
 		if err != nil {
 			return nil, err
 		}
+		m := e.MCP[n]
+		if m.Kind() == "url" && m.AuthMode() == spec.AuthOAuth {
+			continue // the agent connects itself (agentEgress)
+		}
 		var nw []string
-		if p := e.MCP[n].Network; p != nil {
-			nw = *p
+		if m.Kind() == "url" {
+			h, err := URLDest(m.URL)
+			if err != nil {
+				return nil, fmt.Errorf("mcp.%s.url: %w", n, err)
+			}
+			nw = append(nw, h)
+		}
+		if p := m.Network; p != nil {
+			nw = append(nw, *p...)
 		}
 		c, err := component("mcp-"+svc, nw)
 		if err != nil {
@@ -99,13 +111,55 @@ func agentEgress(e spec.Harness) []string {
 			seen[d.Host+":"+strconv.Itoa(d.Port)] = true
 		}
 	}
+	add := func(s string) {
+		if d, err := spec.ParseDest(s); err == nil {
+			k := d.Host + ":" + strconv.Itoa(d.Port)
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, s)
+			}
+		}
+	}
 	for a, c := range auth.Effective(e) {
 		for _, h := range auth.Hosts(a, c.Method) {
-			if !seen[h+":443"] {
-				seen[h+":443"] = true
-				out = append(out, h)
+			add(h)
+		}
+	}
+	// remote OAuth servers: the agent is the OAuth client and connects itself (import design §4.2)
+	for _, n := range OAuthMCPs(e) {
+		m := e.MCP[n]
+		if h, err := URLDest(m.URL); err == nil {
+			add(h)
+		}
+		if m.Network != nil {
+			for _, h := range *m.Network {
+				add(h)
 			}
 		}
 	}
 	return out
+}
+
+// OAuthMCPs lists the remote servers with auth: oauth, sorted.
+func OAuthMCPs(e spec.Harness) []string {
+	var out []string
+	for n, m := range e.MCP {
+		if m.Kind() == "url" && m.AuthMode() == spec.AuthOAuth {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// URLDest is the egress entry ("host" or "host:port") of an https URL.
+func URLDest(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return "", fmt.Errorf("%q is not an https URL", raw)
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return u.Hostname() + ":" + p, nil
+	}
+	return u.Hostname(), nil
 }
