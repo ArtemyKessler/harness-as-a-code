@@ -127,7 +127,7 @@ func PinVersions(servers []Placed, reg Registry) ([]Placed, []Note) {
 					pkg.Spec = "*"
 				}
 				p.MCP.Package, p.WantVersion = pkg.String(), false
-				notes = append(notes, Note{Origin: p.Origin, Text: fmt.Sprintf("%s: версия %s не уточнена (%s); hac lock закрепит последнюю", p.Name, pkg.Name, why)})
+				notes = append(notes, Note{Origin: p.Origin, Text: fmt.Sprintf("%s: версия %s не уточнена (%s); hac lock закрепит последнюю", p.Name, pkg.Name, why), Carried: true})
 				out = append(out, p)
 			} else {
 				notes = append(notes, Note{Origin: p.Origin, Text: fmt.Sprintf("личный %s пропущен: нужна точная версия %s, а %s; укажите её и добавьте сервер в harness.local.yaml", p.Name, pkg.Name, why)})

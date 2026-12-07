@@ -53,8 +53,9 @@ type HookCmd struct {
 
 // Note is a line of the import report.
 type Note struct {
-	Origin Origin
-	Text   string
+	Origin  Origin
+	Text    string
+	Carried bool // the item was carried over: the note is a caveat, not a loss
 }
 
 // Settings are the non-MCP settings of one layer.

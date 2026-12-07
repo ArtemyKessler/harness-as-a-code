@@ -91,6 +91,9 @@ func Merge(ts []Translated, ask Asker) Merged {
 	note := func(o Origin, format string, a ...any) {
 		m.Notes = append(m.Notes, Note{Origin: o, Text: fmt.Sprintf(format, a...)})
 	}
+	carried := func(o Origin, format string, a ...any) {
+		m.Notes = append(m.Notes, Note{Origin: o, Text: fmt.Sprintf(format, a...), Carried: true})
+	}
 	order := slices.Clone(ts)
 	sort.SliceStable(order, func(i, j int) bool { return rank(order[i].Origin) < rank(order[j].Origin) })
 
@@ -105,9 +108,9 @@ func Merge(ts []Translated, ask Asker) Merged {
 		if i, ok := byKey[t.MergeKey]; ok {
 			w := kept[i]
 			if d := differences(w.MCP, t.MCP); len(d) > 0 {
-				note(t.Origin, "%s (%s) объединён с %s (%s); взята версия из %s, отличались: %s", t.Name, t.Origin.File, w.Name, w.Origin.File, w.Origin.File, strings.Join(d, ", "))
+				carried(t.Origin, "%s (%s) объединён с %s (%s); взята версия из %s, отличались: %s", t.Name, t.Origin.File, w.Name, w.Origin.File, w.Origin.File, strings.Join(d, ", "))
 			} else {
-				note(t.Origin, "%s (%s) совпадает с %s (%s) и объединён с ним", t.Name, t.Origin.File, w.Name, w.Origin.File)
+				carried(t.Origin, "%s (%s) совпадает с %s (%s) и объединён с ним", t.Name, t.Origin.File, w.Name, w.Origin.File)
 			}
 			continue
 		}
@@ -136,7 +139,7 @@ func Merge(ts []Translated, ask Asker) Merged {
 				name = fmt.Sprintf("%s-%d", base, i)
 			}
 			used[name] = true
-			note(t.Origin, "сервер %q (%s) переименован в %s: имена MCP — строчные буквы, цифры и -", t.Name, t.Origin.File, name)
+			carried(t.Origin, "сервер %q (%s) переименован в %s: имена MCP — строчные буквы, цифры и -", t.Name, t.Origin.File, name)
 		}
 		p := Placed{Translated: t, Layer: t.Origin.Layer}
 		p.Name = name
