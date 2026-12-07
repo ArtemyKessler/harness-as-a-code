@@ -58,6 +58,11 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 			add("local.unpinned", "mcp."+n+".image", "personal MCP images are not locked: pin them as image@sha256:<digest>")
 		}
 	}
+	for _, n := range names {
+		for _, v := range mcpKindRules(n, e.MCP[n], r.Origin["mcp."+n] == spec.LayerLocal) {
+			vs = append(vs, v)
+		}
+	}
 	dests := func(field string, list []string) {
 		for i, d := range list {
 			if _, err := spec.ParseDest(d); err != nil {

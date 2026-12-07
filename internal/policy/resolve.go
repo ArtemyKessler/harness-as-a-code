@@ -21,5 +21,6 @@ func Resolve(fsys fs.FS) (*spec.Resolved, []spec.Violation, error) {
 	}
 	r, vs := spec.Merge(team, local)
 	vs = append(vs, Check(r, fsys)...)
+	r.Warnings = append(r.Warnings, catalogWarnings(r.Effective)...)
 	return r, vs, nil
 }
