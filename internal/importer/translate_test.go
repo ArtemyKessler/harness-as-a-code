@@ -169,7 +169,7 @@ func TestTranslateDropsLiterals(t *testing.T) {
 	if v := a.MCP.Headers["Authorization"]; !strings.HasPrefix(v, "Bearer ${") || a.MCP.Auth != spec.AuthHeader {
 		t.Fatalf("literal header: %+v", a.MCP)
 	}
-	if b := Translate(cases[1]); !slices.Equal(b.MCP.Args, []string{"--token"}) || !strings.Contains(strings.Join(b.Caveats, " "), "4") {
+	if b := Translate(cases[1]); len(b.MCP.Args) != 0 || !strings.Contains(strings.Join(b.Caveats, " "), "3–4") {
 		t.Fatalf("literal arg: %+v", b)
 	}
 	if c := Translate(cases[2]); c.MCP.URL != "https://unknown.example/mcp" {

@@ -95,9 +95,13 @@ func NewReport(in ReportInput) Report {
 
 // guardJSON is the hac init host guard in agent settings form.
 func guardJSON() string {
-	b, _ := json.MarshalIndent(map[string]any{"hooks": map[string]any{"SessionStart": []any{map[string]any{
-		"hooks": []any{map[string]string{"type": "command", "command": render.GuardCommand}}}}}}, "", "  ")
-	return string(b)
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	_ = e.Encode(map[string]any{"hooks": map[string]any{"SessionStart": []any{map[string]any{
+		"hooks": []any{map[string]string{"type": "command", "command": render.GuardCommand}}}}}})
+	return strings.TrimSpace(b.String())
 }
 
 func list(b *bytes.Buffer, items []string) {

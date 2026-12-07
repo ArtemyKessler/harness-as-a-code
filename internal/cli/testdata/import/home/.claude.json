@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "notes": { "command": "npx", "args": ["-y", "notes-mcp@1.0.0", "--token", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+               "env": { "ANTHROPIC_KEY": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz" } }
+  }
+}

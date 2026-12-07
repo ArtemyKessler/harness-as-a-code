@@ -183,12 +183,12 @@ func HostAgentVersions(run func(name string, args ...string) ([]byte, error), re
 		if latest, err := reg.Latest("npm", ap.pkg); err == nil {
 			if mj, ok := major(latest); ok {
 				v[a] = fmt.Sprintf("%d.x", mj)
-				notes = append(notes, Note{Text: fmt.Sprintf("%s нет на хосте: версия %d.x взята из реестра", ap.bin, mj)})
+				notes = append(notes, Note{Text: fmt.Sprintf("%s нет на хосте: версия %d.x взята из реестра", ap.bin, mj), Carried: true})
 				continue
 			}
 		}
 		v[a] = ""
-		notes = append(notes, Note{Text: fmt.Sprintf("%s нет на хосте, реестр не ответил", ap.bin)})
+		notes = append(notes, Note{Text: fmt.Sprintf("%s нет на хосте, реестр не ответил", ap.bin), Carried: true})
 	}
 	return v, notes
 }

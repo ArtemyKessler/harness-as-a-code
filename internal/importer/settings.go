@@ -153,7 +153,7 @@ func ConvertSettings(src Sources, servers []Placed, repo fs.FS, versions AgentVe
 		v := versions[a]
 		if v == "" {
 			v = defaultAgents[a]
-			note(Origin{}, "версия %s не проверена (нет CLI на хосте и ответа реестра): взята %s", a, v)
+			d.Notes = append(d.Notes, Note{Text: fmt.Sprintf("версия %s не проверена (нет CLI на хосте и ответа реестра): взята %s", a, v), Carried: true})
 		}
 		d.Agents[a] = spec.Agent{Version: v}
 	}

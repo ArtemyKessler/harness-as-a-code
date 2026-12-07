@@ -157,6 +157,12 @@ func (x *translator) args(args []string, offset int) []string {
 	var out []string
 	for i, a := range args {
 		if looksSecret(a) || policy.SecretLiteral(a) {
+			// the flag naming the value goes too: a dangling --token would break the server
+			if n := len(out); n > 0 && strings.HasPrefix(out[n-1], "-") && !strings.Contains(out[n-1], "=") {
+				out = out[:n-1]
+				x.caveat("аргументы %d–%d (%s и значение, похожее на секрет) не перенесены: передайте значение через env и secrets", offset+i, offset+i+1, args[i-1])
+				continue
+			}
 			x.caveat("аргумент %d похож на секрет и не перенесён: передайте его через env и secrets", offset+i+1)
 			continue
 		}
