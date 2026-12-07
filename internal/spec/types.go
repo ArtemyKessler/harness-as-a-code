@@ -75,13 +75,21 @@ type Runtime struct {
 	Base    string `yaml:"base"`
 }
 
-// MCP is an MCP server run in its own container. Exactly one of Image or Command is set.
+// MCP is an MCP server. Exactly one of Image, Command, Package or URL is set (Kind).
+// All but URL with auth: oauth run in their own container behind the bridge.
 type MCP struct {
-	Image   string    `yaml:"image"`
-	Command string    `yaml:"command"`
-	Secrets []string  `yaml:"secrets"`
-	Network *[]string `yaml:"network"` // nil = not declared
-	Mounts  []string  `yaml:"mounts"`
+	Image   string            `yaml:"image"`
+	Command string            `yaml:"command"`
+	Package string            `yaml:"package"` // npm:<name>@<range> | pypi:<name><specifier>
+	URL     string            `yaml:"url"`     // remote streamable HTTP server
+	Auth    string            `yaml:"auth"`    // url only: none (default) | header | oauth
+	Headers map[string]string `yaml:"headers"` // auth: header; values may hold ${SECRET}
+	Args    []string          `yaml:"args"`    // appended to the server command
+	Env     map[string]string `yaml:"env"`     // non-secret environment of the server
+	Bin     string            `yaml:"bin"`     // package executable when it differs from the package name
+	Secrets []string          `yaml:"secrets"`
+	Network *[]string         `yaml:"network"` // nil = not declared
+	Mounts  []string          `yaml:"mounts"`
 }
 
 type Hooks struct {

@@ -69,8 +69,8 @@ func Load(fsys fs.FS, file string) (*LoadResult, error) {
 	}
 	for _, name := range sortedKeys(h.MCP) {
 		m := h.MCP[name]
-		if (m.Image == "") == (m.Command == "") {
-			return nil, &LoadError{File: file, Msg: fmt.Sprintf("mcp.%s: exactly one of image or command must be set", name)}
+		if m.Kind() == "" {
+			return nil, &LoadError{File: file, Msg: fmt.Sprintf("mcp.%s: exactly one of image, command, package or url must be set", name)}
 		}
 		for _, mt := range m.Mounts {
 			if !slices.Contains(ValidMounts, mt) {

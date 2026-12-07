@@ -107,7 +107,7 @@ func TestLoadMCPNeedsImageXorCommand(t *testing.T) {
 	} {
 		files := baseFiles("version: 1\n" + body)
 		_, err := Load(repoFS(files), "harness.yaml")
-		if err == nil || !strings.Contains(err.Error(), "exactly one of image or command") {
+		if err == nil || !strings.Contains(err.Error(), "exactly one of image, command, package or url") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
