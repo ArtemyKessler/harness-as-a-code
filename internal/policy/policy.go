@@ -142,6 +142,7 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 			add("policy.secret-literal", f, "looks like a credential; use a secret source instead")
 		}
 	}
+	vs = append(vs, checkDevEnv(e)...)
 	sort.SliceStable(vs, func(i, j int) bool { return vs[i].Path < vs[j].Path })
 	return vs
 }

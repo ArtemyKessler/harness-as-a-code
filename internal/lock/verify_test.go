@@ -119,3 +119,18 @@ func TestVerifyDevLock(t *testing.T) {
 		t.Fatal("empty hac accepted")
 	}
 }
+
+func TestVerifyServiceImageStale(t *testing.T) {
+	fsys := fixture(t)
+	l := gen(t, fsys, newFakes(), nil, false)
+	withService(fsys)
+	vs, _ := Verify(resolved(t, fsys), fsys, l, "v0.1.3")
+	if !has(vs, "lock.stale", "services.db") {
+		t.Fatalf("%v", vs)
+	}
+	l2 := gen(t, fsys, newFakes(), nil, false)
+	fsys["harness.yaml"].Data = bytes.Replace(fsys["harness.yaml"].Data, []byte("services:\n  db: { image: \"postgres:16\" }\n"), nil, 1)
+	if vs, _ := Verify(resolved(t, fsys), fsys, l2, "v0.1.3"); !has(vs, "lock.stale", "images.service:db") {
+		t.Fatalf("removed: %v", vs)
+	}
+}

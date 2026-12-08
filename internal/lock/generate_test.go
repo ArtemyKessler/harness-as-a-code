@@ -176,3 +176,22 @@ func TestGenerateBadInlineDigest(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func withService(fsys fstest.MapFS) {
+	fsys["harness.yaml"].Data = append(fsys["harness.yaml"].Data, []byte("services:\n  db: { image: \"postgres:16\" }\n")...)
+}
+
+func TestGenerateServiceImage(t *testing.T) {
+	fsys := fixture(t)
+	withService(fsys)
+	f := newFakes()
+	l := gen(t, fsys, f, nil, false)
+	if p := l.Images["service:db"]; p.Ref != "postgres:16" || p.Digest != "sha256:"+hex64 {
+		t.Fatalf("%+v", p)
+	}
+	f.calls = map[string]int{}
+	gen(t, fsys, f, l, false)
+	if f.calls["digest"] != 0 {
+		t.Fatal("service digest re-resolved without upgrade")
+	}
+}

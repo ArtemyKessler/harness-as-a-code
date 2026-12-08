@@ -65,7 +65,7 @@ func AgentExec(lockPath, realDir, agent string, args []string, post func(audit.E
 		switch {
 		case os.Getenv("SSH_CONNECTION") != "":
 			entry = "ssh"
-		case isTTY(os.Stdin):
+		case IsTTY(os.Stdin):
 			entry = "run"
 		}
 		e := event(audit.SessionStart, "agent session started", map[string]any{
@@ -79,8 +79,8 @@ func AgentExec(lockPath, realDir, agent string, args []string, post func(audit.E
 	return fmt.Errorf("exec %s: %w", path, unix.Exec(path, append([]string{bin}, args...), env))
 }
 
-// isTTY reports a terminal (not /dev/null, which is also a character device).
-func isTTY(f *os.File) bool {
+// IsTTY reports a terminal (not /dev/null, which is also a character device).
+func IsTTY(f *os.File) bool {
 	_, err := unix.IoctlGetTermios(int(f.Fd()), ioctlGetTermios)
 	return err == nil
 }

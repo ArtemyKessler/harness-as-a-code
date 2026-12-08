@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -35,6 +36,13 @@ type Snapshot struct {
 	Warnings   []render.Warning    `json:"warnings"`
 	Pins       map[string]string   `json:"pins"` // from harness.lock: "agent:<a>", "image:<key>", "skill:<entry>"
 	Auth       map[string]string   `json:"auth"` // agent → "subscription profile=<p>" | "<method> secret=<NAME> (<source kind>)"
+	// dev services (plan 5c): names and templates only, never values
+	Services    map[string]string `json:"services,omitempty"`     // name → image (as declared)
+	ServiceData map[string]string `json:"service_data,omitempty"` // name → data path
+	Generated   []string          `json:"generated,omitempty"`
+	AppEnv      map[string]string `json:"app_env,omitempty"` // templates, ${gen.*} unexpanded
+	AgentEnv    []string          `json:"agent_env,omitempty"`
+	ExecSecrets []string          `json:"exec_secrets,omitempty"`
 }
 
 type ContextItem struct {
@@ -165,6 +173,22 @@ func Build(r *spec.Resolved, files map[string]render.FileSet, warns []render.War
 			s.Files[agent+":"+p] = hex.EncodeToString(sum[:])
 		}
 	}
+	if len(e.Services) > 0 {
+		s.Services, s.ServiceData = map[string]string{}, map[string]string{}
+		for n, svc := range e.Services {
+			s.Services[n] = svc.Image
+			if svc.Data != "" {
+				s.ServiceData[n] = svc.Data
+			}
+		}
+	}
+	s.Generated, s.AgentEnv, s.ExecSecrets = sorted(e.Generated), sorted(e.AgentEnv), sorted(e.Exec.Secrets)
+	if len(e.AppEnv) > 0 {
+		s.AppEnv = maps.Clone(e.AppEnv)
+	}
+	if len(e.Exec.Network) > 0 {
+		s.Egress["exec"] = sorted(e.Exec.Network) // what hac exec --secrets adds to the agent's egress
+	}
 	s.Pins = Pins(l)
 	slices.Sort(s.Local)
 	s.Local = slices.Compact(s.Local)
@@ -250,6 +274,24 @@ func flatten(s Snapshot) map[string]string {
 	}
 	for _, h := range s.Hooks {
 		m["hook:"+h] = ""
+	}
+	for k, v := range s.Services {
+		m["service:"+k] = v
+	}
+	for k, v := range s.ServiceData {
+		m["service-data:"+k] = v
+	}
+	for _, g := range s.Generated {
+		m["generated:"+g] = ""
+	}
+	for k, v := range s.AppEnv {
+		m["app-env:"+k] = v
+	}
+	for _, k := range s.AgentEnv {
+		m["agent-env:"+k] = ""
+	}
+	for _, k := range s.ExecSecrets {
+		m["exec-secret:"+k] = ""
 	}
 	for _, c := range s.Context {
 		m["context:"+c.Source] = strings.TrimSpace(c.Layer + " " + itoa(c.Tokens) + " tokens")

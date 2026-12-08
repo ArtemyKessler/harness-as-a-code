@@ -44,7 +44,27 @@ type Inputs struct {
 	AgentVersions                      map[string]string          // agent → locked version (HAC_AGENTS, commit trailers)
 	Auth                               map[string]spec.AuthChoice // effective sign-in per agent (auth.Effective)
 	OAuth                              bool                       // remote OAuth MCPs: every agent keeps its tokens in a login volume
+	Services                           []ServiceSpec              // sandbox services, sorted by Name (dev services design §4.1)
+	EnvFiles                           bool                       // agent and exec read <StateDir>/env/{agent,exec}.env
+	Forwards                           []string                   // "<local>=<service>:<port>" served on 127.0.0.1 of agent and exec
+	Exec                               bool                       // the profile-only exec service of hac exec --secrets
 }
+
+// ServiceSpec is one sandbox service container.
+type ServiceSpec struct {
+	Name, Image string // Image is ref@digest
+	Ready       []string
+	Data        string
+}
+
+// ExecService is the one-shot container of hac exec --secrets (dev services design §5).
+const ExecService = "exec"
+
+// HostGateway is the host name exec.network uses to reach the developer's machine.
+const HostGateway = "host.docker.internal"
+
+// ServiceCaps are the only capabilities a sandbox service gets back (official images switch user at start).
+var ServiceCaps = []any{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
 
 // HarnessService is the built-in harness MCP and audit journal (plan 4).
 const HarnessService = "mcp-harness"
@@ -185,6 +205,14 @@ func Compose(in Inputs) ([]byte, error) {
 			services["tcp-"+c.Service] = envoyService(in, "tcp-"+c.Service, "tcp-"+c.Service+".yaml",
 				m{eg: m{}, tcp: m{"aliases": aliases(c)}}, nil)
 		}
+		// only the exec component may reach the developer's machine (dev services design §5)
+		if c.Service == ExecService && slices.ContainsFunc(c.Egress, func(d spec.Dest) bool { return d.Host == HostGateway }) {
+			for _, svc := range []string{"egress-" + c.Service, "tcp-" + c.Service} {
+				if def, ok := services[svc].(m); ok {
+					def["extra_hosts"] = []any{HostGateway + ":host-gateway"}
+				}
+			}
+		}
 	}
 
 	relay := envoyService(in, SSHRelayService, SSHRelayService+".yaml", m{"outside": m{}, "agent-egress": m{}}, nil)
@@ -205,7 +233,16 @@ func Compose(in Inputs) ([]byte, error) {
 		agentNets["link-"+s.Name] = m{}
 		mcpHosts = append(mcpHosts, "mcp-"+s.Name)
 	}
-	env := proxyEnv("agent", mcpHosts)
+	var svcNames []string
+	for _, sv := range in.Services {
+		internal("svc-" + sv.Name)
+		agentNets["svc-"+sv.Name] = m{}
+		svcNames = append(svcNames, sv.Name)
+	}
+	env := proxyEnv("agent", append(mcpHosts, svcNames...))
+	if len(in.Forwards) > 0 {
+		env[incontainer.ForwardsEnv] = strings.Join(in.Forwards, ",")
+	}
 	env["HAC_SANDBOX"], env["HAC_PROJECT"] = "1", in.Project
 	env["HAC_LOCK_HASH"], env["HAC_LOCAL_HASH"], env["HAC_AUDIT_URL"] = in.LockHash, in.LocalHash, AuditURL
 	var pins []string
@@ -266,7 +303,7 @@ func Compose(in Inputs) ([]byte, error) {
 			env[k] = "/etc/ssl/certs/ca-certificates.crt"
 		}
 	}
-	services["agent"] = with(m{
+	agentDef := with(m{
 		"image": in.AgentImage, "build": m{"context": path.Join(in.Root, ".hac", "build"), "dockerfile": "agent.Dockerfile"},
 		"init": true, "hostname": "sandbox",
 		"cap_add":  []any{"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID", "SYS_CHROOT"},
@@ -274,6 +311,17 @@ func Compose(in Inputs) ([]byte, error) {
 		"healthcheck": m{"test": []any{"CMD", "/usr/local/lib/hac/hac", "probe", "tcp://127.0.0.1:2222"}, "interval": "5s", "timeout": "3s", "retries": 30},
 		"labels":      m{"dev.hac.project": in.Project, "dev.hac.role": "agent"},
 	}, nil)
+	if in.EnvFiles {
+		agentDef["env_file"] = []any{path.Join(in.StateDir, "env", "agent.env")}
+	}
+	services["agent"] = agentDef
+
+	for _, sv := range in.Services {
+		services[sv.Name], topVols = serviceDef(in, sv, topVols)
+	}
+	if in.Exec {
+		services[ExecService] = execDef(in, svcNames)
+	}
 
 	for _, s := range in.MCPs {
 		svc := "mcp-" + s.Name
@@ -311,6 +359,67 @@ func Compose(in Inputs) ([]byte, error) {
 	}
 	services[HarnessService] = harnessService(in)
 	return marshal(m{"name": in.Project, "services": services, "networks": networks, "volumes": topVols}), nil
+}
+
+// serviceDef is a sandbox service: its own internal network only, no egress, no ports, no host
+// mounts, the fixed capability set (dev services design §4.1).
+func serviceDef(in Inputs, sv ServiceSpec, topVols m) (m, m) {
+	def := with(m{
+		"image": sv.Image, "env_file": []any{path.Join(in.StateDir, "env", "svc-"+sv.Name+".env")},
+		"networks": m{"svc-" + sv.Name: m{}}, "restart": "unless-stopped", "cap_add": ServiceCaps,
+		"labels": m{"dev.hac.project": in.Project, "dev.hac.role": "service"},
+	}, nil)
+	if len(sv.Ready) > 0 {
+		test := []any{"CMD"}
+		for _, a := range sv.Ready {
+			test = append(test, a)
+		}
+		def["healthcheck"] = m{"test": test, "interval": "5s", "timeout": "3s", "retries": 60}
+	}
+	if sv.Data != "" {
+		key := "svc-" + sv.Name
+		topVols[key] = m{"name": in.Project + "-" + key}
+		def["volumes"] = []any{m{"type": "volume", "source": key, "target": sv.Data}}
+	}
+	return def, topVols
+}
+
+// execDef is the one-shot container of hac exec --secrets: the agent image over the clone, with
+// the services and its own egress, but no agent configs, sign-in, ssh or MCP links (§5).
+func execDef(in Inputs, svcNames []string) m {
+	nets := m{ExecService + "-egress": m{}}
+	for _, c := range in.Components {
+		if c.Service == ExecService && len(c.TCP()) > 0 {
+			nets[ExecService+"-tcp"] = m{}
+		}
+	}
+	for _, n := range svcNames {
+		nets["svc-"+n] = m{}
+	}
+	env := proxyEnv(ExecService, svcNames)
+	env["HAC_SANDBOX"], env["HAC_PROJECT"] = "1", in.Project
+	if len(in.Forwards) > 0 {
+		env[incontainer.ForwardsEnv] = strings.Join(in.Forwards, ",")
+	}
+	vols := []any{cloneMount(false), bind(in.Git.CommonDir, incontainer.HostRepoDir, true)}
+	var targets []string
+	for _, v := range in.Volumes {
+		vols = append(vols, m{"type": "volume", "source": VolumeSlug(v), "target": VolumeTarget(v)})
+		targets = append(targets, VolumeTarget(v))
+	}
+	if len(targets) > 0 {
+		env[incontainer.VolumesEnv] = strings.Join(targets, ":")
+	}
+	def := with(m{
+		"image": in.AgentImage, "profiles": []any{ExecService}, "user": "agent", "working_dir": render.Workspace,
+		"init": true, "entrypoint": []any{"/usr/local/lib/hac/hac", "secret-exec", "--"},
+		"networks": nets, "environment": env, "volumes": vols,
+		"labels": m{"dev.hac.project": in.Project, "dev.hac.role": "exec"},
+	}, nil)
+	if in.EnvFiles {
+		def["env_file"] = []any{path.Join(in.StateDir, "env", "exec.env")}
+	}
+	return def
 }
 
 // harnessService is the only writer of .hac/requests and .hac/logs: it files change

@@ -32,12 +32,19 @@ type fakeDocker struct {
 	// runIO answers a Run itself when it returns handled (fetch tests stream a real bundle)
 	runIO func(cmd string, st docker.IO) (handled bool, err error)
 	// out answers an Output itself when ok
-	out func(cmd string) (b []byte, ok bool, err error)
+	out  func(cmd string) (b []byte, ok bool, err error)
+	envs map[string][]string // Run command → the IO.Env it got
 }
 
 func (f *fakeDocker) Run(_ context.Context, st docker.IO, args ...string) error {
 	c := strings.Join(args, " ")
 	f.calls = append(f.calls, c)
+	if len(st.Env) > 0 {
+		if f.envs == nil {
+			f.envs = map[string][]string{}
+		}
+		f.envs[c] = st.Env
+	}
 	if f.onRun != nil {
 		f.onRun(c)
 	}

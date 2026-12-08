@@ -23,7 +23,7 @@ func newFakes() *fakes {
 			"@anthropic-ai/claude-code": {"2.0.1", "2.3.0", "2.4.0-beta.1", "3.0.0"},
 			"@openai/codex":             {"0.8.0", "0.9.1", "1.0.0"},
 		},
-		digests: map[string]string{"ghcr.io/x:1.2": "sha256:" + hex64},
+		digests: map[string]string{"ghcr.io/x:1.2": "sha256:" + hex64, "postgres:16": "sha256:" + hex64},
 		trees: map[string]fstest.MapFS{
 			"https://github.com/acme/team-skills@v1.4": {"SKILL.md": {Data: []byte("skill")}},
 		},

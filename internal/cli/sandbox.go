@@ -286,6 +286,22 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		}
 	}
 	pr.gen[".hac/envoy/"+sandbox.SSHRelayService+".yaml"] = sandbox.SSHRelay()
+	var svcs []sandbox.ServiceSpec
+	var forwards []string
+	for _, n := range sortedKeys(e.Services) {
+		sv := e.Services[n]
+		ref := sv.Image
+		if !strings.Contains(ref, "@sha256:") {
+			ref += "@" + l.Images["service:"+n].Digest
+		}
+		svcs = append(svcs, sandbox.ServiceSpec{Name: n, Image: ref, Ready: sv.Ready, Data: sv.Data})
+		for _, f := range sv.Forward {
+			if fw, err := spec.ParseForward(f); err == nil {
+				forwards = append(forwards, fmt.Sprintf("%d=%s:%d", fw.Local, n, fw.Port))
+			}
+		}
+	}
+	devEnv := len(e.Services)+len(e.AppEnv)+len(e.AgentEnv)+len(e.Exec.Secrets) > 0
 	name, email := d.GitIdentity(p.root)
 	compose, err := sandbox.Compose(sandbox.Inputs{
 		Project: p.project, Root: p.root, StateDir: p.state, RenderDir: p.render,
@@ -294,6 +310,7 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		GitName: name, GitEmail: email, Registries: len(comps[0].Registries) > 0, UID: d.UID, GID: d.GID,
 		LockHash: sha(pr.lockBytes), LocalHash: localHash(p.root), AgentVersions: agentVersions,
 		Auth: auth.Effective(e), OAuth: len(sandbox.OAuthMCPs(e)) > 0,
+		Services: svcs, EnvFiles: devEnv, Forwards: forwards, Exec: len(e.Exec.Secrets) > 0,
 	})
 	if err != nil {
 		return nil, err
@@ -605,6 +622,11 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err := writeAuth(ctx, p, d, e, stdout); err != nil {
 		return err
 	}
+	if len(e.Services)+len(e.AppEnv)+len(e.AgentEnv)+len(e.Exec.Secrets) > 0 {
+		if err := writeDevEnv(ctx, p, d, e, stdout); err != nil {
+			return err
+		}
+	}
 	pub, err := ensureSSHKey(p)
 	if err != nil {
 		return step("ssh", err)
@@ -646,7 +668,13 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if agentRunning(ctx, d, p) {
 		repairCredLinks(ctx, d, p, e) // recreating the container would drop a login saved by rename
 	}
+	if len(e.Services) > 0 {
+		if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, append([]string{"pull"}, sortedKeys(e.Services)...)...)...); err != nil {
+			return step("pull services", err)
+		}
+	}
 	if err := dk.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", "--remove-orphans", "--force-recreate")...); err != nil {
+		reportUnreadyServices(ctx, dk, p, e, stdout)
 		return step("start", err)
 	}
 	port, err := sshPort(ctx, dk, p)
@@ -673,6 +701,10 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		}
 	}
 	fmt.Fprintf(stdout, "sandbox %s is up\n  lock     %s\n  ssh      ssh %s\n  personal %d local: item(s)\n", p.project, st.LockHash, p.project, local)
+	if len(e.AgentEnv) > 0 {
+		_ = hostEvent(p.root, d, "agent_env", "agent started with dev secrets",
+			map[string]any{"hac.agent_env": strings.Join(e.AgentEnv, ","), "hac.agent_env_sources": agentEnvSources(e)})
+	}
 	remindPending(p.root, stdout)
 	autoFetch(ctx, p.root, d, stdout, stderr)
 	authOrgWarnings(ctx, d, p, e, stderr)

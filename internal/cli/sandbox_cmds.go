@@ -125,7 +125,9 @@ func expectedServices(pr *prepared) []string {
 	var out []string
 	for _, c := range pr.components {
 		out = append(out, "egress-"+c.Service)
-		if c.Service != "agent" {
+		if c.Service == sandbox.ExecService {
+			// profile only: it runs during hac exec --secrets
+		} else if c.Service != "agent" {
 			out = append(out, c.Service)
 		} else {
 			out = append(out, "agent")
@@ -134,6 +136,7 @@ func expectedServices(pr *prepared) []string {
 			out = append(out, "tcp-"+c.Service)
 		}
 	}
+	out = append(out, sortedKeys(pr.r.Effective.Services)...)
 	return append(out, sandbox.SSHRelayService, sandbox.HarnessService)
 }
 
@@ -254,15 +257,38 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 		},
 	})
 
-	root.AddCommand(&cobra.Command{
-		Use: "exec -- <command> [args...]", Short: "Run a project command inside the sandbox",
+	var execSecrets []string
+	var execYes bool
+	execCmd := &cobra.Command{
+		Use: "exec [--secrets NAME,...] -- <command> [args...]", Short: "Run a project command inside the sandbox",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if len(execSecrets) > 0 {
+				return execWithSecrets(c.Context(), *dir, d, execSecrets, execYes, args, stdout, stderr)
+			}
 			p, err := pathsFor(*dir, d)
 			if err != nil {
 				return err
 			}
 			return execIn(c.Context(), p, append([]string{"--user", "agent", "-w", render.Workspace, "agent"}, args...)...)
+		},
+	}
+	execCmd.Flags().StringSliceVar(&execSecrets, "secrets", nil, "run in the one-shot exec container with these secrets from exec.secrets (real values from harness.local.yaml)")
+	execCmd.Flags().BoolVar(&execYes, "yes", false, "with --secrets: run even if the agent's clone holds commits or changes you have not seen")
+	root.AddCommand(execCmd)
+
+	root.AddCommand(&cobra.Command{
+		Use: "reset <service>", Short: "Drop a sandbox service's data and start it again", Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			r, _, _, err := resolve(*dir)
+			if err != nil {
+				return err
+			}
+			p, err := pathsFor(*dir, d)
+			if err != nil {
+				return err
+			}
+			return resetService(c.Context(), d, p, r.Effective, args[0], stdout, stderr)
 		},
 	})
 
@@ -319,6 +345,14 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 			}
 			if err := d.Docker.Run(c.Context(), docker.IO{Stdout: stderr, Stderr: stderr}, docker.Compose(p.project, p.compose, args...)...); err != nil {
 				return fmt.Errorf("down: %w", err)
+			}
+			if volumes {
+				// generated values belong to the service volumes just removed (dev services design §4.2)
+				for _, sub := range []string{GeneratedDir, EnvDir} {
+					if err := os.RemoveAll(filepath.Join(p.state, sub)); err != nil {
+						return err
+					}
+				}
 			}
 			for _, f := range []string{sshEntryPath(d, p.project), filepath.Join(p.state, "state.json")} {
 				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -89,12 +89,11 @@ func DefaultDeps() Deps {
 	if err != nil {
 		userCache = os.TempDir()
 	}
-	st, _ := os.Stdin.Stat()
 	return Deps{
 		Resolvers: resolvers.Default(), HacVersion: version.Version,
 		Docker: docker.Exec(), Home: home, CacheHome: cacheHome, GitCache: filepath.Join(userCache, "hac", "git"),
 		UID: os.Getuid(), GID: os.Getgid(), Rand: rand.Reader, Now: time.Now, Getenv: os.Getenv,
-		GitIdentity: hostGitIdentity, Stdin: os.Stdin, TTY: st != nil && st.Mode()&os.ModeCharDevice != 0,
+		GitIdentity: hostGitIdentity, Stdin: os.Stdin, TTY: isTerminal(os.Stdin),
 		HostCmd: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, name, args...).Output()
 		},

@@ -25,6 +25,27 @@ type Harness struct {
 	Workspace    Workspace               `yaml:"workspace"`
 	Auth         map[string]AuthChoice   `yaml:"auth"`        // personal layer only
 	AuthPolicy   map[string]AuthRule     `yaml:"auth_policy"` // team layer only
+	// dev services design (plan 5c); all team layer only
+	Services  map[string]Service `yaml:"services"`
+	Generated []string           `yaml:"generated"`
+	AppEnv    map[string]string  `yaml:"app_env"`
+	AgentEnv  []string           `yaml:"agent_env"`
+	Exec      Exec               `yaml:"exec"`
+}
+
+// Service is a sandbox service container (dev services design §4.1).
+type Service struct {
+	Image   string            `yaml:"image"`
+	Env     map[string]string `yaml:"env"`     // non-secret; ${gen.<name>} is filled in
+	Ready   []string          `yaml:"ready"`   // healthcheck command
+	Data    string            `yaml:"data"`    // absolute path kept in a named volume
+	Forward []string          `yaml:"forward"` // "<local port>:<service port>" on 127.0.0.1 of agent and exec
+}
+
+// Exec is what hac exec --secrets may use (dev services design §5).
+type Exec struct {
+	Secrets []string `yaml:"secrets"`
+	Network []string `yaml:"network"`
 }
 
 // AuthChoice is how the developer signs an agent in (agent login design §4.1).

@@ -26,6 +26,11 @@ type Inputs struct {
 	Seed     []string
 	Personal []PersonalFile    // chosen for copying
 	Copy     map[string][]byte // ~/… file path → content, for the chosen PersonalFiles
+	// dev services (plan 5c)
+	Compose   ComposeDraft
+	AppEnv    map[string]string // from the env template (SuggestEnv)
+	EnvFile   string            // the env template AppEnv came from
+	Generated []string          // from SuggestEnv; the compose draft's own come from Compose
 }
 
 // defaultEgress is the agent egress hac init writes.
@@ -228,6 +233,39 @@ func Build(in Inputs) (Draft, error) {
 		ws := newMap(false)
 		ws.add("seed", flowSeq(in.Seed), "")
 		team.add("workspace", ws.n, "")
+	}
+
+	if len(in.Compose.Services) > 0 {
+		sm := newMap(false)
+		for _, n := range sortedKeys(in.Compose.Services) {
+			sv := in.Compose.Services[n]
+			m := newMap(false)
+			m.add("image", str(sv.Image), "")
+			if len(sv.Env) > 0 {
+				m.add("env", flowMap(sv.Env), "")
+			}
+			if len(sv.Ready) > 0 {
+				m.add("ready", flowSeq(sv.Ready), "")
+			}
+			if sv.Data != "" {
+				m.add("data", str(sv.Data), "")
+			}
+			if len(sv.Forward) > 0 {
+				m.add("forward", flowSeq(sv.Forward), "")
+			}
+			sm.add(n, m.n, fmt.Sprintf("from %s: %s", in.Compose.File, n))
+		}
+		team.add("services", sm.n, "")
+	}
+	if gen := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(in.Compose.Generated), in.Generated...)))); len(gen) > 0 {
+		team.add("generated", flowSeq(gen), "пароли сервисов песочницы: hac генерирует их при hac up")
+	}
+	if len(in.AppEnv) > 0 {
+		am := newMap(false)
+		for _, k := range sortedKeys(in.AppEnv) {
+			am.add(k, str(in.AppEnv[k]), "from "+in.EnvFile+": "+k)
+		}
+		team.add("app_env", am.n, "")
 	}
 
 	if len(secrets) > 0 {

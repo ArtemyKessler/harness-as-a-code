@@ -84,6 +84,19 @@ func Verify(r *spec.Resolved, fsys fs.FS, l *Lock, hacVersion string) (vs []spec
 			stale("mcp."+name, "locked digest differs from the declared one")
 		}
 	}
+	for _, name := range keys(t.Services) {
+		key, ref := "service:"+name, t.Services[name].Image
+		images[key] = true
+		pin, ok := l.Images[key]
+		switch {
+		case !ok:
+			stale("services."+name, "image is not locked")
+		case pin.Ref != ref:
+			stale("services."+name, fmt.Sprintf("lock has %s, declaration %s", pin.Ref, ref))
+		case strings.Contains(ref, "@sha256:") && !strings.HasSuffix(ref, "@"+pin.Digest):
+			stale("services."+name, "locked digest differs from the declared one")
+		}
+	}
 	if t.Runtime.Base != "" {
 		images["runtime"] = true
 		p := path.Clean(t.Runtime.Base)

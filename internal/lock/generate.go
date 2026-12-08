@@ -74,24 +74,19 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		case "url":
 			continue
 		}
-		key := "mcp:" + name
-		pin := ImagePin{Ref: m.Image}
-		switch {
-		case strings.Contains(m.Image, "@sha256:"):
-			pin.Digest = m.Image[strings.LastIndex(m.Image, "@")+1:]
-			if !digestRe.MatchString(pin.Digest) {
-				return nil, nil, fmt.Errorf("mcp.%s image %s: malformed sha256 digest", name, m.Image)
-			}
-		case !opt.Upgrade && prev.Images[key].Ref == m.Image && prev.Images[key].Digest != "":
-			pin.Digest = prev.Images[key].Digest
-		default:
-			d, err := res.Digest(m.Image)
-			if err != nil {
-				return nil, nil, fmt.Errorf("mcp.%s image %s: %w", name, m.Image, err)
-			}
-			pin.Digest = d
+		pin, err := pinImage("mcp:"+name, m.Image, prev, res, opt.Upgrade)
+		if err != nil {
+			return nil, nil, fmt.Errorf("mcp.%s %w", name, err)
 		}
-		l.Images[key] = pin
+		l.Images["mcp:"+name] = pin
+	}
+
+	for _, name := range keys(t.Services) {
+		pin, err := pinImage("service:"+name, t.Services[name].Image, prev, res, opt.Upgrade)
+		if err != nil {
+			return nil, nil, fmt.Errorf("services.%s %w", name, err)
+		}
+		l.Images["service:"+name] = pin
 	}
 
 	if t.Runtime.Base != "" {
@@ -143,6 +138,28 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 		l.Skills[s] = SkillPin{Commit: commit, SHA256: h}
 	}
 	return l, out, nil
+}
+
+// pinImage pins ref under key: an inline digest wins, then the previous pin while the reference
+// is unchanged (no network), else the registry's digest.
+func pinImage(key, ref string, prev *Lock, res Resolvers, upgrade bool) (ImagePin, error) {
+	pin := ImagePin{Ref: ref}
+	switch {
+	case strings.Contains(ref, "@sha256:"):
+		pin.Digest = ref[strings.LastIndex(ref, "@")+1:]
+		if !digestRe.MatchString(pin.Digest) {
+			return pin, fmt.Errorf("image %s: malformed sha256 digest", ref)
+		}
+	case !upgrade && prev.Images[key].Ref == ref && prev.Images[key].Digest != "":
+		pin.Digest = prev.Images[key].Digest
+	default:
+		d, err := res.Digest(ref)
+		if err != nil {
+			return pin, fmt.Errorf("image %s: %w", ref, err)
+		}
+		pin.Digest = d
+	}
+	return pin, nil
 }
 
 func satisfies(rng, v string) bool {
