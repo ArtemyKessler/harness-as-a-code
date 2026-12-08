@@ -257,17 +257,25 @@ func addSandboxCommands(root *cobra.Command, dir *string, d Deps, stdout, stderr
 		},
 	})
 
-	root.AddCommand(&cobra.Command{
-		Use: "exec -- <command> [args...]", Short: "Run a project command inside the sandbox",
+	var execSecrets []string
+	var execYes bool
+	execCmd := &cobra.Command{
+		Use: "exec [--secrets NAME,...] -- <command> [args...]", Short: "Run a project command inside the sandbox",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if len(execSecrets) > 0 {
+				return execWithSecrets(c.Context(), *dir, d, execSecrets, execYes, args, stdout, stderr)
+			}
 			p, err := pathsFor(*dir, d)
 			if err != nil {
 				return err
 			}
 			return execIn(c.Context(), p, append([]string{"--user", "agent", "-w", render.Workspace, "agent"}, args...)...)
 		},
-	})
+	}
+	execCmd.Flags().StringSliceVar(&execSecrets, "secrets", nil, "run in the one-shot exec container with these secrets from exec.secrets (real values from harness.local.yaml)")
+	execCmd.Flags().BoolVar(&execYes, "yes", false, "with --secrets: run even if the agent's clone holds commits or changes you have not seen")
+	root.AddCommand(execCmd)
 
 	root.AddCommand(&cobra.Command{
 		Use: "reset <service>", Short: "Drop a sandbox service's data and start it again", Args: cobra.ExactArgs(1),
