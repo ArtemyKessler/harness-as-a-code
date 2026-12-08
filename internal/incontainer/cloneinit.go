@@ -68,7 +68,7 @@ func CloneInit(ctx context.Context, o CloneOptions) error {
 		}
 	}
 	if o.Branch != "" {
-		if _, err := runGit(ctx, o.Dir, "checkout", "-q", "-f", "-B", o.Branch, o.Commit); err != nil {
+		if _, err := runGitEnv(ctx, o.Dir, noSmudge, "checkout", "-q", "-f", "-B", o.Branch, o.Commit); err != nil {
 			return err
 		}
 		if _, err := runGit(ctx, o.Dir, "rev-parse", "--verify", "-q", "refs/remotes/host/"+o.Branch); err == nil {
@@ -76,7 +76,7 @@ func CloneInit(ctx context.Context, o CloneOptions) error {
 				return err
 			}
 		}
-	} else if _, err := runGit(ctx, o.Dir, "checkout", "-q", "-f", "--detach", o.Commit); err != nil {
+	} else if _, err := runGitEnv(ctx, o.Dir, noSmudge, "checkout", "-q", "-f", "--detach", o.Commit); err != nil {
 		return err
 	}
 	if err := initSubmodules(ctx, o); err != nil {
@@ -96,6 +96,11 @@ func CloneInit(ctx context.Context, o CloneOptions) error {
 	fmt.Fprintf(o.Stdout, "%s on %s at %.12s\n", CloneCreated, at, o.Commit)
 	return nil
 }
+
+// noSmudge keeps a git-lfs installed in the global or system git config from fetching LFS
+// objects during checkout (there is no network, and the host may lack some): copyLFS
+// brings the objects from the host copy and checks them out afterwards.
+var noSmudge = []string{"GIT_LFS_SKIP_SMUDGE=1"}
 
 // initSubmodules checks out the submodules the host has checked out, from the host's
 // modules/ (no network); the others stay uninitialized with a warning.
@@ -122,7 +127,7 @@ func initSubmodules(ctx context.Context, o CloneOptions) error {
 		if _, err := runGit(ctx, o.Dir, "config", "submodule."+name+".url", src); err != nil {
 			return err
 		}
-		if _, err := runGit(ctx, o.Dir, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--", p); err != nil {
+		if _, err := runGitEnv(ctx, o.Dir, noSmudge, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--", p); err != nil {
 			return err
 		}
 	}

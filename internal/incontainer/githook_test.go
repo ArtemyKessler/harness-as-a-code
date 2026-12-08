@@ -3,6 +3,7 @@
 package incontainer
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +24,23 @@ func hookRepo(t *testing.T) (repo string, env []string) {
 	env = append(os.Environ(), "HAC_TEST_GITHOOK=1", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0="+disp,
 		"GIT_AUTHOR_NAME=Dev", "GIT_AUTHOR_EMAIL=dev@example.com", "GIT_COMMITTER_NAME=Dev", "GIT_COMMITTER_EMAIL=dev@example.com",
 		"HAC_AGENTS=claude-code@2.1.0,codex@0.80.0", "HAC_LOCK_HASH=sha256:aa", "HAC_LOCAL_HASH=", "HAC_AGENT=")
-	git(t, repo, env, "init", "-q", "-b", "main")
+	if out, err := git(t, repo, env, "init", "-q", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
 	return repo, env
+}
+
+func TestGitHookReferenceTransactionOutsideRepo(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+	var errb strings.Builder
+	if code := GitHook("reference-transaction", []string{"prepared"}, strings.NewReader(""), io.Discard, &errb); code != 0 {
+		t.Fatalf("code %d: %s", code, errb.String())
+	}
+	if code := GitHook("pre-commit", nil, strings.NewReader(""), io.Discard, &errb); code == 0 {
+		t.Fatal("pre-commit outside a repository must fail")
+	}
 }
 
 func git(t *testing.T, dir string, env []string, args ...string) (string, error) {
