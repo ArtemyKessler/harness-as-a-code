@@ -2,6 +2,8 @@ version: 1
 secrets:
   ECHO_TOKEN: { env: ECHO_TOKEN }
   CLAUDE_KEY: { file: ~/claude-key }
+  DEV_KEY: { env: HAC_E2E_DEV_KEY }
+  REAL_KEY: { env: HAC_E2E_REAL_KEY }
 auth:
   claude-code: { method: api_key, secret: CLAUDE_KEY }
   codex: { method: subscription, profile: e2e-test }

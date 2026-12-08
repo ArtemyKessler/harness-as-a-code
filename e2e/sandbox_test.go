@@ -132,7 +132,21 @@ mcp:
   relay: { url: "https://mcp.test/mcp", auth: header, headers: { X-Token: "${ECHO_TOKEN}" }, secrets: [ECHO_TOKEN], network: [] }
 hooks: { pre_tool: [{ match: Bash, run: ./harness/hooks/check.sh }] }
 workspace: { seed: [local.conf] }
-`, strings.Join(egress, ", "))
+services:
+  db:
+    image: mirror.gcr.io/library/postgres:16-alpine
+    env: { POSTGRES_PASSWORD: "${gen.pg_admin}", POSTGRES_DB: app }
+    ready: [pg_isready, -U, postgres]
+    data: /var/lib/postgresql/data
+    forward: ["5434:5432"]
+generated: [pg_admin]
+app_env:
+  DATABASE_URL: postgresql://postgres:${gen.pg_admin}@db:5432/app
+agent_env: [DEV_KEY]
+exec:
+  secrets: [REAL_KEY]
+  network: ["host.docker.internal:%d"]
+`, strings.Join(egress, ", "), hostPort)
 
 	var dockerConfig string
 	if ca := os.Getenv("HAC_E2E_PROXY_CA"); ca != "" {
@@ -214,7 +228,8 @@ workspace: { seed: [local.conf] }
 			s.environ = append(s.environ, kv)
 		}
 	}
-	s.environ = append(s.environ, "HOME="+s.home, "XDG_CACHE_HOME="+filepath.Join(s.home, ".cache"), "ECHO_TOKEN="+echoToken)
+	s.environ = append(s.environ, "HOME="+s.home, "XDG_CACHE_HOME="+filepath.Join(s.home, ".cache"), "ECHO_TOKEN="+echoToken,
+		"HAC_E2E_DEV_KEY="+devKey, "HAC_E2E_REAL_KEY="+realKey)
 	if dockerConfig != "" {
 		s.environ = append(s.environ, "DOCKER_CONFIG="+dockerConfig)
 	}
