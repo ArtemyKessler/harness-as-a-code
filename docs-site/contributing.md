@@ -41,3 +41,9 @@ git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 ```
 
 The runtime image package on GHCR must be public, otherwise `hac up` cannot pull it without `docker login`.
+
+## License
+
+hac is licensed under the [Apache License 2.0](https://github.com/ArtemyKessler/harness-as-a-code/blob/main/LICENSE). Copyright 2026 Artemii Kessler; see [NOTICE](https://github.com/ArtemyKessler/harness-as-a-code/blob/main/NOTICE).
+
+Unless you state otherwise, a contribution you submit is licensed under the same terms (section 5 of the license).
