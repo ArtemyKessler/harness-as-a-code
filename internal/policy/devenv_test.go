@@ -23,7 +23,6 @@ exec:
   network: [host.docker.internal:5433, open.faceit.com]
 `
 
-
 func TestDevEnvPolicy(t *testing.T) {
 	if vs := checkDevEnvOnly(t, devEnvBase); len(vs) != 0 {
 		t.Fatalf("example: %v", vs)
