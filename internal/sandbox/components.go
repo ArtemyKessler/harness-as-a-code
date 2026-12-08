@@ -76,7 +76,32 @@ func Components(r *spec.Resolved) ([]Component, error) {
 		}
 		out = append(out, c)
 	}
+	if len(e.Exec.Secrets) > 0 {
+		c, err := component(ExecService, ExecEgress(e))
+		if err != nil {
+			return nil, fmt.Errorf("exec.network: %w", err)
+		}
+		out = append(out, c)
+	}
 	return out, nil
+}
+
+// ExecEgress is the egress of hac exec --secrets: the agent's plus exec.network (dev services design §5).
+func ExecEgress(e spec.Harness) []string {
+	out := agentEgress(e)
+	seen := map[string]bool{}
+	for _, s := range out {
+		if d, err := spec.ParseDest(s); err == nil {
+			seen[d.Host+":"+strconv.Itoa(d.Port)] = true
+		}
+	}
+	for _, s := range e.Exec.Network {
+		if d, err := spec.ParseDest(s); err == nil && !seen[d.Host+":"+strconv.Itoa(d.Port)] {
+			seen[d.Host+":"+strconv.Itoa(d.Port)] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func component(svc string, entries []string) (Component, error) {
