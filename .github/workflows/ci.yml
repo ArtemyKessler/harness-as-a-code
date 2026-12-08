@@ -1,0 +1,36 @@
+# CI for hac itself: unit tests, vet, formatting, cross-builds and the install script.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out="$(gofmt -l cmd internal e2e)"
+          [ -z "$out" ] || { echo "not gofmt-ed:"; echo "$out"; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Cross-build release binaries
+        run: make dist VERSION=v0.0.0-ci
+      - name: Check install.sh
+        run: |
+          sh -n install.sh
+          shellcheck install.sh

@@ -1,0 +1,62 @@
+# Documentation site, built by Zensical (reads this Material for MkDocs config) and published to GitHub Pages
+# by .github/workflows/docs.yml. Preview locally: pip install -r requirements-docs.txt && zensical serve
+site_name: Harness as Code
+site_description: Declarative, reproducible and testable sandboxes for Claude Code and Codex
+site_url: https://artemykessler.github.io/harness-as-a-code/
+repo_url: https://github.com/ArtemyKessler/harness-as-a-code
+repo_name: ArtemyKessler/harness-as-a-code
+edit_uri: edit/main/docs-site/
+docs_dir: docs-site
+site_dir: site
+copyright: Harness as Code contributors
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.instant
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: { icon: material/weather-night, name: Dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: { icon: material/weather-sunny, name: Light mode }
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed: { alternate_style: true }
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Install: install.md
+      - Quickstart: quickstart.md
+  - Concepts:
+      - How it works: concepts/how-it-works.md
+      - Security model: concepts/security.md
+  - Guides:
+      - MCP servers: guides/mcp.md
+      - Agent sign-in: guides/agent-login.md
+      - Import an existing project: guides/import.md
+      - Services and app secrets: guides/services.md
+      - Change requests and audit log: guides/requests.md
+      - Clients (terminal, SSH, IDE): guides/clients.md
+  - Reference:
+      - CLI: reference/cli.md
+      - harness.yaml: reference/harness-yaml.md
+  - Contributing: contributing.md

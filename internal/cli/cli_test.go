@@ -267,3 +267,10 @@ func TestValidateCorruptLock(t *testing.T) {
 		t.Fatalf("code=%d", code)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	code, out, _ := run("version")
+	if code != 0 || !strings.Contains(out, "hac dev") || !strings.Contains(out, "runtime image: hac-runtime:dev") {
+		t.Errorf("version: %d %q", code, out)
+	}
+}

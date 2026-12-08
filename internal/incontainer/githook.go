@@ -47,12 +47,14 @@ func repoHooksDir() (string, error) {
 // GitHook runs the repository's own hook <name>, then, for commit-msg of an agent
 // commit (HAC_AGENT set), adds the Harness-* trailers (spec §7.1.1).
 func GitHook(name string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// No discoverable repository (git init and clone run reference-transaction before the
+	// repository is complete, git 2.5x): there is no repository hook to run.
 	dir, err := repoHooksDir()
-	if err != nil {
+	if err != nil && name != "reference-transaction" {
 		fmt.Fprintln(stderr, "hac git-hook:", err)
 		return 1
 	}
-	if filepath.Clean(dir) != GitHooksDir {
+	if err == nil && filepath.Clean(dir) != GitHooksDir {
 		hook := filepath.Join(dir, name)
 		if fi, err := os.Stat(hook); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
 			c := exec.Command(hook, args...)

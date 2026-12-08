@@ -258,6 +258,14 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	root.AddCommand(lockCmd)
 
 	root.AddCommand(&cobra.Command{
+		Use: "version", Short: "Print the hac version and the runtime image it uses", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			fmt.Fprintf(stdout, "hac %s\nruntime image: %s\n", version.Version, version.RuntimeImage)
+			return nil
+		},
+	})
+
+	root.AddCommand(&cobra.Command{
 		Use: "init", Short: "Create a starter harness in this repository",
 		RunE: func(*cobra.Command, []string) error { return initRepo(dir, stdout) },
 	})
