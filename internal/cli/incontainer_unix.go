@@ -88,6 +88,18 @@ func addInContainerUnix(root *cobra.Command, stdout, stderr io.Writer) {
 			return nil
 		},
 	})
+	root.AddCommand(&cobra.Command{
+		Use: "secret-exec -- <command> [args...]", Hidden: true, Args: cobra.MinimumNArgs(1),
+		Short: "Entrypoint of the exec container of hac exec --secrets: harness check, port forwards, then the command",
+		RunE: func(c *cobra.Command, args []string) error {
+			code := incontainer.SecretExec(c.Context(), render.Workspace, incontainer.HostRepoDir, incontainer.WorkspaceVolumes(),
+				os.Getenv(incontainer.ForwardsEnv), args, stdout, stderr)
+			if code != 0 {
+				return exitError{code}
+			}
+			return nil
+		},
+	})
 	var co incontainer.CloneOptions
 	var seedFrom, seedTo []string
 	ci := &cobra.Command{

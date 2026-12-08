@@ -2,6 +2,7 @@
 package incontainer
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -99,6 +100,13 @@ func SandboxInit(stdout, stderr io.Writer) error {
 		}
 	}
 	if err := os.WriteFile(SSHEnvFile, []byte(SSHEnvConf(os.Environ())), 0o644); err != nil {
+		return err
+	}
+	rules, err := ParseForwards(os.Getenv(ForwardsEnv))
+	if err != nil {
+		return err
+	}
+	if err := StartForwards(context.Background(), rules, stderr); err != nil {
 		return err
 	}
 	sshd := exec.Command("/usr/sbin/sshd", "-D", "-e")

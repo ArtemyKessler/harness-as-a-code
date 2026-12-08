@@ -70,7 +70,7 @@ func TestEnvFileQuoting(t *testing.T) {
 
 func devEnvHarness() spec.Harness {
 	return spec.Harness{
-		Services: map[string]spec.Service{"db": {Image: "postgres:16", Env: map[string]string{"POSTGRES_PASSWORD": "${gen.pg_admin}"}}},
+		Services:  map[string]spec.Service{"db": {Image: "postgres:16", Env: map[string]string{"POSTGRES_PASSWORD": "${gen.pg_admin}"}}},
 		Generated: []string{"pg_admin", "owner"},
 		AppEnv:    map[string]string{"DATABASE_URL": "postgresql://merlin_cs_owner:${gen.owner}@db:5432/merlin_cs"},
 		AgentEnv:  []string{"OPENAI_API_KEY"},
