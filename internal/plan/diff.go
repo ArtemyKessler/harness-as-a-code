@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // Change is one difference between two snapshots.
@@ -76,6 +77,12 @@ func FormatText(w io.Writer, changes []Change, s Snapshot) {
 			line += ": " + c.Old + " -> " + c.New
 		}
 		fmt.Fprintln(w, line)
+	}
+	if len(s.AgentEnv) > 0 {
+		fmt.Fprintf(w, "warning: agent_env: %s are real secrets visible to the agent: dev accounts only, revocable\n", strings.Join(s.AgentEnv, ", "))
+	}
+	if len(s.ExecSecrets) > 0 {
+		fmt.Fprintf(w, "note: exec.secrets %s reach only hac exec --secrets, never the agent\n", strings.Join(s.ExecSecrets, ", "))
 	}
 	for _, wr := range s.Warnings {
 		fmt.Fprintf(w, "warning: %s: %s: %s\n", wr.Agent, wr.Feature, wr.Msg)
