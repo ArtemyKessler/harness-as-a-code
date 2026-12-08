@@ -115,3 +115,25 @@ func TestExecSecretsStdoutIsTheCommands(t *testing.T) {
 		t.Fatalf("hac wrote to stdout: %q", out)
 	}
 }
+
+// Final review I2: the agent cannot change the clone or read shared state while real secrets run.
+func TestExecSecretsPausesAgent(t *testing.T) {
+	s := execSbx(t)
+	s.dock.ps = psHealthy
+	s.dock.failOn = " run --rm"
+	s.run("exec", "--secrets", "FACEIT_API_KEY", "--yes", "--", "true")
+	pause, run, unpause := -1, -1, -1
+	for i, c := range s.dock.calls {
+		switch {
+		case strings.HasSuffix(c, " pause agent"):
+			pause = i
+		case strings.Contains(c, " run --rm"):
+			run = i
+		case strings.HasSuffix(c, " unpause agent"):
+			unpause = i
+		}
+	}
+	if pause < 0 || !(pause < run && run < unpause) {
+		t.Fatalf("pause %d run %d unpause %d: %v", pause, run, unpause, s.dock.calls)
+	}
+}

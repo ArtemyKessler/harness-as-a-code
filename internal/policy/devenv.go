@@ -108,8 +108,18 @@ func checkDevEnv(e spec.Harness) []spec.Violation {
 		name("app_env", k)
 		tmpl("app_env."+k, e.AppEnv[k])
 	}
+	mcpSecret := map[string]string{}
+	for _, n := range sortedKeys(e.MCP) {
+		for _, sec := range e.MCP[n].Secrets {
+			mcpSecret[sec] = n
+		}
+	}
 	for _, k := range e.AgentEnv {
 		name("agent_env", k)
+		// one personal secrets map: this name would hand the agent the MCP server's real credential
+		if n, ok := mcpSecret[k]; ok {
+			add("env.overlap", "agent_env", fmt.Sprintf("%s is a secret of MCP server %s: the agent would get its credential; use another name", k, n))
+		}
 	}
 	for _, k := range e.Exec.Secrets {
 		name("exec.secrets", k)

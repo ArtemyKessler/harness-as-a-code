@@ -81,6 +81,17 @@ func execWithSecrets(ctx context.Context, dir string, d Deps, names []string, ye
 		}
 	}
 
+	// the agent must not change the clone or read what the command writes while real secrets run
+	if running {
+		if err := d.Docker.Run(ctx, docker.IO{Stdout: stderr, Stderr: stderr}, docker.Compose(p.project, p.compose, "pause", "agent")...); err != nil {
+			return fmt.Errorf("pause the agent: %w", err)
+		}
+		defer func() {
+			if err := d.Docker.Run(context.WithoutCancel(ctx), docker.IO{Stdout: stderr, Stderr: stderr}, docker.Compose(p.project, p.compose, "unpause", "agent")...); err != nil {
+				fmt.Fprintf(stderr, "warning: could not unpause the agent: %v; run docker compose unpause agent\n", err)
+			}
+		}()
+	}
 	tty := "-T"
 	if d.TTY {
 		tty = "-it"

@@ -77,3 +77,12 @@ func hasDevRule(vs []string, rule string) bool {
 	}
 	return false
 }
+
+// Final review I1: agent_env shares the personal secrets map with MCP secrets.
+func TestDevEnvAgentEnvMCPSecret(t *testing.T) {
+	y := strings.Replace(devEnvBase, "agent_env: [OPENAI_API_KEY]", "agent_env: [GITHUB_TOKEN]", 1) +
+		"mcp:\n  github: { image: \"ghcr.io/x@sha256:" + strings.Repeat("a", 64) + "\", secrets: [GITHUB_TOKEN], network: [] }\n"
+	if vs := checkDevEnvOnly(t, y); !hasDevRule(vs, "env.overlap") {
+		t.Fatalf("%v", vs)
+	}
+}
