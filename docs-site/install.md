@@ -81,7 +81,7 @@ rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/hac" ~/.config/hac
 rm -rf ~/Library/Caches/hac   # macOS: the git cache of hac lock
 ```
 
-Also remove the `Include ~/.config/hac/ssh/config.d/*` line that `hac up` added to `~/.ssh/config`.
+If you let `hac up` add `Include ~/.config/hac/ssh/config.d/*` to `~/.ssh/config`, remove that line too.
 
 Agent login volumes (`hac-auth-<agent>-<profile>`) survive `hac down --volumes`; remove them with `hac logout <agent>`.
 

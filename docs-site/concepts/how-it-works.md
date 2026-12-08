@@ -82,7 +82,9 @@ Files outside git are not copied, except non-secret files listed in `workspace.s
 
 ## Harness protection in the clone
 
-A harness file in the clone (`harness.yaml`, `harness/`, `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, …) is accepted only if the same content exists in the history of the host's local branches or tags, not counting commits that came from the agent. Otherwise the agent wrapper refuses to start (also over SSH and from IDEs) and suggests reverting the file and filing a change request. To accept an agent's harness edit, merge its branch with `--no-ff` or commit the change yourself.
+A harness file in the clone (`harness.yaml`, `harness/`, `.claude/`, `.codex/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, and the files of git hook managers: `.husky/`, `.githooks/`, `.lefthook/`, `lefthook.yml`, `.pre-commit-config.yaml`, …) is accepted only if the same content exists in the history of the host's local branches or tags, not counting commits that came from the agent. Otherwise the agent wrapper refuses to start (also over SSH and from IDEs) and suggests reverting the file and filing a change request. To accept an agent's harness edit, merge its branch with `--no-ff` or commit the change yourself.
+
+`hac fetch` warns about every agent branch whose new commits change such files, or files under the host's own `core.hooksPath` when it points into the working tree, and records them in the journal: the host's git runs hooks on commit, merge and checkout, so review those changes before you merge or check out the branch.
 
 Hook scripts and command MCP servers run from a read-only copy of the host repository (`/etc/hac/repo`), never from the clone.
 

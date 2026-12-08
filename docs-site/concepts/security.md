@@ -12,7 +12,11 @@ The sandbox is the security boundary. Agent permissions (`permissions.allow`/`de
 
 **No path to the host's git.** The agent works in its own clone in a Docker volume. The host's `.git` is visible only read-only. The agent therefore cannot plant a git hook, a config or a file that the host's git (or an IDE) later executes. Agent commits enter the host only via `hac fetch`, as bundles verified in quarantine, into `refs/remotes/agent/*`.
 
-**Harness read-only for the agent.** The harness in the clone is checked against the host's history before every agent start; scripts run from a read-only host copy. Changes go through [change requests](../guides/requests.md) and human review.
+**Harness read-only for the agent.** The harness in the clone, including the files of git hook managers (`.husky/`, `.githooks/`, `.lefthook/`, `lefthook.yml`, `.pre-commit-config.yaml`), is checked against the host's history before every agent start; scripts run from a read-only host copy. Changes go through [change requests](../guides/requests.md) and human review.
+
+**Hook files flagged on the way in.** An agent can still commit a change to a hook file in its session; `hac fetch` then names every such file per branch (and files under the host's `core.hooksPath` when it lies in the working tree) before you merge or check out the branch, because the host's git would run them.
+
+**Wildcards stay narrow.** A wildcard destination over a public suffix (`*.com`, `*.co.uk`, `*.github.io`, `*.ngrok.io`) is refused: anyone can register a domain under it.
 
 **No host ports, no host mounts for services.** Service containers (databases) live on their own internal network, with dropped capabilities and no published ports.
 

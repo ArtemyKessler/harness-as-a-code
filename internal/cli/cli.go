@@ -277,6 +277,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	}
 	upCmd.Flags().BoolVar(&o.build, "build", false, "build runtime.base locally instead of using the CI image")
 	upCmd.Flags().BoolVar(&o.accept, "accept-changes", false, "accept harness path changes made since the last hac up")
+	upCmd.Flags().BoolVar(&o.sshConfig, "ssh-config", false, "add an Include line for hac's ssh hosts to ~/.ssh/config without asking")
 	root.AddCommand(upCmd)
 	addSandboxCommands(root, &dir, d, stdout, stderr)
 	addFetchCommand(root, &dir, d, stdout, stderr)

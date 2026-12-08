@@ -18,4 +18,13 @@ var ProtectedPaths = []string{
 	"**/.devcontainer/**",
 	"**/.devcontainer.json",
 	"**/.vscode/**",
+	// git hook managers: the host's git runs these on commit, merge and checkout
+	"**/.husky/**",
+	"**/.githooks/**",
+	"**/.lefthook/**",
+	"**/lefthook.yml",
+	"**/lefthook-local.yml",
+	"**/.lefthook.yml",
+	"**/.lefthook-local.yml",
+	"**/.pre-commit-config.yaml",
 }

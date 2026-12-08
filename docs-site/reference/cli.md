@@ -18,7 +18,7 @@ Every command takes `-C, --chdir <dir>` (repository root, default `.`). Exit cod
 
 | Command | What it does |
 |---|---|
-| `hac up [--build] [--accept-changes]` | Build and start the sandbox. `--build` builds the `runtime.base` Dockerfile locally (required while CI builds of the base are not available); `--accept-changes` accepts harness path changes made since the last `hac up`. |
+| `hac up [--build] [--accept-changes] [--ssh-config]` | Build and start the sandbox. `--build` builds the `runtime.base` Dockerfile locally (required while CI builds of the base are not available); `--accept-changes` accepts harness path changes made since the last `hac up`; `--ssh-config` adds the `Include` line for hac's SSH hosts to `~/.ssh/config` without asking. |
 | `hac run <agent> [-- args...]` | Start an agent in the sandbox, in the terminal; fetches its branches when it exits. |
 | `hac shell` | Open a shell in the agent container. |
 | `hac exec [--secrets NAME,...] [--yes] -- <command> [args...]` | Run a project command in the sandbox; the exit code is passed through. With `--secrets`, run in a one-shot exec container with real secrets from `exec.secrets`. See [Services](../guides/services.md#hac-exec-secrets). |

@@ -14,7 +14,9 @@ hac exec -- npm test                    # a project command in the sandbox; its 
 
 ## Claude Desktop and SSH clients
 
-`hac up` starts `sshd` in the agent container and adds a host named after the project to your SSH config, via `Include ~/.config/hac/ssh/config.d/*` in `~/.ssh/config`. SSH goes through a relay published on `127.0.0.1`. Port and agent forwarding are disabled.
+`hac up` starts `sshd` in the agent container and writes an SSH host entry named after the project to `~/.config/hac/ssh/config.d/<project>`. SSH goes through a relay published on `127.0.0.1`. Port and agent forwarding are disabled.
+
+`hac` changes `~/.ssh/config` only with your consent: in a terminal, `hac up` asks once whether to add `Include ~/.config/hac/ssh/config.d/*` at the top (a "no" is remembered), and `hac up --ssh-config` adds it without asking. Without the line, connect with `ssh -F ~/.config/hac/ssh/config.d/<project> <project>`, or add the line yourself.
 
 In Claude Desktop, add an SSH environment with that host name; Claude Code then runs remotely inside the sandbox, in the agent's clone. The harness check runs for SSH sessions too.
 

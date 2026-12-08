@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // Dest is one egress destination of a sandbox component (spec §7.2).
@@ -51,7 +53,20 @@ func ParseDest(s string) (Dest, error) {
 			return bad("invalid host name")
 		}
 	}
+	if base, ok := strings.CutPrefix(host, "*."); ok && publicSuffix(base) {
+		return bad(fmt.Sprintf("a wildcard over %s matches every domain registered under it; name the domain (*.example.%s)", base, base))
+	}
 	return Dest{Host: host, Port: port, TCP: tcp}, nil
+}
+
+// publicSuffix reports whether a host is a top-level domain or an entry of the Public Suffix
+// List (co.uk, github.io, ngrok.io …), under which anyone can register a domain.
+func publicSuffix(host string) bool {
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	ps, _ := publicsuffix.PublicSuffix(host)
+	return ps == host
 }
 
 var serviceRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)

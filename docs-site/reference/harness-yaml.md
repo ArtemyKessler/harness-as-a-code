@@ -61,7 +61,7 @@ workspace:
 | `mcp.<name>` | both | An MCP server; see [MCP servers](../guides/mcp.md) and the table below. |
 | `hooks.pre_tool[]` | both | `match` (tool name pattern) and `run` (script under `harness/`). Scripts run from a read-only host copy. |
 | `permissions.allow`, `.deny` | both | Agent permission rules, Claude Code syntax. The personal layer may only allow tools of its own MCP servers and cannot weaken `deny`. Rules that allow arbitrary execution are refused. |
-| `network.egress` | team | Hosts (`example.com`, `*.example.com`) or `host:port` the agent may reach. |
+| `network.egress` | team | Hosts (`example.com`, `*.example.com`) or `host:port` the agent may reach. A wildcard over a public suffix (`*.com`, `*.co.uk`, `*.github.io`) is refused. |
 | `network.registries` | team | Package registries, reachable read-only (TLS interception, `GET`/`HEAD` only). |
 | `model.<agent>` | both | Default model; a personal override is shown in `plan`. |
 | `volumes` | team | Paths kept in named volumes (dependency directories, caches). |

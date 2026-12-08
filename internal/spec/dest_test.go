@@ -9,6 +9,8 @@ func TestParseDest(t *testing.T) {
 		"db.internal:5432": {Host: "db.internal", Port: 5432, TCP: true},
 		"*.example.com":    {Host: "*.example.com", Port: 443},
 		"localhost-db:1":   {Host: "localhost-db", Port: 1, TCP: true},
+		"*.foo.github.io":  {Host: "*.foo.github.io", Port: 443},
+		"*.corp.internal":  {Host: "*.corp.internal", Port: 443},
 	}
 	for in, want := range ok {
 		got, err := ParseDest(in)
@@ -17,7 +19,9 @@ func TestParseDest(t *testing.T) {
 		}
 	}
 	for _, in := range []string{"", "https://x.com", "x.com/path", "x.com:0", "x.com:65536", "x.com:abc",
-		"10.0.0.1", "10.0.0.1:5432", "*.x.com:5432", "a.*.com", "*", "x..com", "-x.com", "x.com:"} {
+		"10.0.0.1", "10.0.0.1:5432", "*.x.com:5432", "a.*.com", "*", "x..com", "-x.com", "x.com:",
+		// wildcards over a public suffix match every domain anyone can register there
+		"*.com", "*.co.uk", "*.io", "*.github.io", "*.ngrok.io", "*.internal"} {
 		if _, err := ParseDest(in); err == nil {
 			t.Errorf("ParseDest(%q): want error", in)
 		}
