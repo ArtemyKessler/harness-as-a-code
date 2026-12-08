@@ -29,7 +29,7 @@ func Compatible(lockVer, running string) error {
 		return fmt.Errorf("hac version %q: %w", running, err)
 	}
 	if lv.Major() != rv.Major() || lv.Minor() != rv.Minor() {
-		return fmt.Errorf("harness.lock was written by hac %s, this is hac %s: run hac self-update", lockVer, running)
+		return fmt.Errorf("harness.lock was written by hac %s, this is hac %s: install hac %d.%d.x (install.sh --version)", lockVer, running, lv.Major(), lv.Minor())
 	}
 	return nil
 }

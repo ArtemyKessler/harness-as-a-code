@@ -4,6 +4,17 @@ Harness as Code: декларативное, воспроизводимое и �
 
 Статус: MVP в разработке. Дизайн-документ — в `docs/superpowers/specs/`, планы — в `docs/superpowers/plans/`.
 
+Документация: https://artemykessler.github.io/harness-as-a-code/ (исходники в `docs-site/`).
+
+## Установка
+
+```sh
+curl -fsSL https://github.com/ArtemyKessler/harness-as-a-code/releases/latest/download/install.sh | sh
+hac version
+```
+
+Скрипт берёт бинарник под ОС и архитектуру (Linux, macOS; amd64, arm64) из GitHub Releases, сверяет его с `SHA256SUMS` и кладёт в `/usr/local/bin` или `~/.local/bin`. Версия: `sh -s -- --version v0.1.0`. Нужен Docker 26+. Релиз собирается workflow `release` по тегу `vX.Y.Z`: runtime-образ уходит в `ghcr.io/artemykessler/hac-runtime`, а бинарник ссылается на него по digest.
+
 ## Сборка
 
 ```sh

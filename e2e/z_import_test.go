@@ -29,7 +29,9 @@ func TestImportThenUp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hacIn := func(args ...string) (int, string, string) { return e.cmd(e.bin, append([]string{"-C", dir}, args...)...) }
+	hacIn := func(args ...string) (int, string, string) {
+		return e.cmd(e.bin, append([]string{"-C", dir}, args...)...)
+	}
 	code, out, errOut := hacIn("import", "--home", home, "--non-interactive")
 	if code != 0 {
 		t.Fatalf("import: %d\n%s%s", code, out, errOut)
