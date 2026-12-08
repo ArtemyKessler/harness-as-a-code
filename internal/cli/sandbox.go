@@ -67,7 +67,7 @@ func exitCodeOf(err error) int {
 	return 0
 }
 
-type upOpts struct{ build, accept bool }
+type upOpts struct{ build, accept, sshConfig bool }
 
 // sandboxPaths are the host paths of one sandbox.
 type sandboxPaths struct {
@@ -685,7 +685,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 	if err != nil {
 		return step("ssh", err)
 	}
-	if err := writeSSHConfig(p, d, port, hostKey, stdout); err != nil {
+	if err := writeSSHConfig(p, d, port, hostKey, o.sshConfig, stdout); err != nil {
 		return step("ssh", err)
 	}
 
@@ -833,7 +833,7 @@ func sshEntryPath(d Deps, project string) string {
 	return filepath.Join(d.Home, ".config", "hac", "ssh", "config.d", project)
 }
 
-func writeSSHConfig(p sandboxPaths, d Deps, port int, hostKey []byte, stdout io.Writer) error {
+func writeSSHConfig(p sandboxPaths, d Deps, port int, hostKey []byte, addInclude bool, stdout io.Writer) error {
 	f := strings.Fields(string(hostKey))
 	if len(f) < 2 {
 		return fmt.Errorf("unexpected host key %q", hostKey)
@@ -851,6 +851,16 @@ func writeSSHConfig(p sandboxPaths, d Deps, port int, hostKey []byte, stdout io.
 	if err := os.WriteFile(ep, []byte(entry), 0o644); err != nil {
 		return err
 	}
+	return sshInclusion(d, ep, p.project, addInclude, stdout)
+}
+
+// sshDeclined marks that the user said no to the Include line, so hac up stops asking.
+func sshDeclined(d Deps) string { return filepath.Join(d.Home, ".config", "hac", "ssh", "no-include") }
+
+// sshInclusion adds the Include line for hac's entries to ~/.ssh/config only with the
+// user's consent: --ssh-config, or yes to a question in a terminal (asked until answered no).
+// Otherwise it says how to reach the sandbox without it.
+func sshInclusion(d Deps, entry, project string, add bool, stdout io.Writer) error {
 	cfg := filepath.Join(d.Home, ".ssh", "config")
 	old, err := os.ReadFile(cfg)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -858,6 +868,20 @@ func writeSSHConfig(p sandboxPaths, d Deps, port int, hostKey []byte, stdout io.
 	}
 	if strings.Contains(string(old), strings.TrimSpace(sshInclude)) {
 		return nil
+	}
+	line := strings.TrimSpace(sshInclude)
+	if !add {
+		if _, err := os.Stat(sshDeclined(d)); err == nil || !d.TTY || d.Stdin == nil {
+			fmt.Fprintf(stdout, "ssh (Claude Desktop, IDEs): ssh -F %s %s, or add %q to %s (hac up --ssh-config does it)\n", entry, project, line, cfg)
+			return nil
+		}
+		fmt.Fprintf(stdout, "add %q to the top of %s, so Claude Desktop and ssh reach the sandbox as host %q? [y/N] ", line, cfg, project)
+		var answer string
+		fmt.Fscanln(d.Stdin, &answer)
+		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+			fmt.Fprintf(stdout, "left %s unchanged; hac up will not ask again (hac up --ssh-config adds the line)\n", cfg)
+			return os.WriteFile(sshDeclined(d), nil, 0o644)
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
 		return err
@@ -867,6 +891,6 @@ func writeSSHConfig(p sandboxPaths, d Deps, port int, hostKey []byte, stdout io.
 			return err
 		}
 	}
-	fmt.Fprintf(stdout, "added %q to the top of %s (backup: %s.hac-bak)\n", strings.TrimSpace(sshInclude), cfg, cfg)
+	fmt.Fprintf(stdout, "added %q to the top of %s (backup: %s.hac-bak)\n", line, cfg, cfg)
 	return os.WriteFile(cfg, append([]byte(sshInclude), old...), 0o600)
 }

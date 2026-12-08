@@ -12,8 +12,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/spf13/cobra"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/audit"
@@ -158,7 +160,7 @@ func fetchAgentIn(ctx context.Context, dir string, d Deps, running bool, stdout,
 			return err
 		}
 	}
-	var changed []string
+	var changed, flagged []string
 	for _, name := range sortedKeys(union(before, heads)) {
 		old, now := before[name], heads[name]
 		label := requests.Sanitize(ns + "/" + name)
@@ -178,11 +180,75 @@ func fetchAgentIn(ctx context.Context, dir string, d Deps, running bool, stdout,
 			}
 		}
 		changed = append(changed, ns+"/"+name)
+		if now == "" {
+			continue
+		}
+		if files := sensitiveChanges(g, old, now); len(files) > 0 {
+			flagged = append(flagged, files...)
+			more := ""
+			if len(files) > 10 {
+				files, more = files[:10], fmt.Sprintf(" and %d more", len(files)-10)
+			}
+			fmt.Fprintf(stdout, "warning: %s changes harness or git hook files: %s%s; the host runs git hooks on commit, merge and checkout: review them before you merge or check out the branch\n",
+				label, requests.Sanitize(strings.Join(files, ", ")), more)
+		}
 	}
 	if len(changed) == 0 && len(heads) > 0 {
 		fmt.Fprintf(stdout, "%s/*: up to date\n", ns)
 	}
-	return hostEvent(p.root, d, audit.AgentFetch, "agent branches fetched", map[string]any{"hac.refs": changed})
+	attrs := map[string]any{"hac.refs": changed}
+	if len(flagged) > 0 {
+		attrs["hac.harness_files"] = flagged
+	}
+	return hostEvent(p.root, d, audit.AgentFetch, "agent branches fetched", attrs)
+}
+
+// sensitiveChanges lists the files that the agent's new commits on a branch (those after old
+// and on no host branch or tag) change under protected paths (harness, agent configs, git hook
+// managers) or under the host's own core.hooksPath when it points into the working tree.
+func sensitiveChanges(g *repoGit, old, now string) []string {
+	args := []string{"log", "--format=", "--name-only", "--no-renames", now, "--not", "--branches", "--tags"}
+	if old != "" {
+		args = append(args, old)
+	}
+	out, err := g.run(nil, "", args...)
+	if err != nil || out == "" {
+		return nil
+	}
+	// the host's own core.hooksPath (repoGit itself sets one on its command line)
+	var hooks string
+	origins, _ := g.run(nil, "", "config", "--show-origin", "--get-all", "core.hooksPath")
+	for _, l := range strings.Split(origins, "\n") {
+		if o, v, ok := strings.Cut(l, "\t"); ok && !strings.HasPrefix(o, "command line:") {
+			hooks = v
+		}
+	}
+	if filepath.IsAbs(hooks) || strings.HasPrefix(hooks, "~") {
+		hooks = ""
+	}
+	if hooks != "" {
+		hooks = path.Clean(filepath.ToSlash(hooks))
+	}
+	seen := map[string]bool{}
+	var files []string
+	for _, f := range strings.Split(out, "\n") {
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		hit := hooks != "" && hooks != "." && (f == hooks || strings.HasPrefix(f, hooks+"/"))
+		for _, pat := range render.ProtectedPaths {
+			if ok, _ := doublestar.Match(pat, f); ok {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			files = append(files, f)
+		}
+	}
+	slices.Sort(files)
+	return files
 }
 
 // recordAgentCommits appends to the host's AgentCommitsFile the commits of the agent's branches

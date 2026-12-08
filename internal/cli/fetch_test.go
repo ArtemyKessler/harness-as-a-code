@@ -364,3 +364,27 @@ func TestDownVolumesStopsAgentFirst(t *testing.T) {
 		t.Fatalf("agent not stopped first: %v", s.dock.calls)
 	}
 }
+
+func TestFetchFlagsHookFiles(t *testing.T) {
+	s := upped(t)
+	gitOut(t, s.dir, "config", "core.hooksPath", "scripts/hooks")
+	c := newAgentClone(t, s)
+	c.git("switch", "-q", "-c", "hooks")
+	os.MkdirAll(filepath.Join(c.dir, ".husky"), 0o755)
+	os.MkdirAll(filepath.Join(c.dir, "scripts", "hooks"), 0o755)
+	c.commit(".husky/pre-commit")
+	c.commit("scripts/hooks/post-merge")
+	c.commit("plain.txt")
+	code, out, e := s.run("fetch")
+	if code != 0 || !strings.Contains(out, "warning: agent/hooks changes harness or git hook files: .husky/pre-commit, scripts/hooks/post-merge;") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+	if strings.Contains(out, "plain.txt") {
+		t.Fatalf("ordinary file flagged: %s", out)
+	}
+	// already reported commits are not flagged again
+	c.commit("more.txt")
+	if code, out, _ := s.run("fetch"); code != 0 || strings.Contains(out, "warning:") {
+		t.Fatalf("flagged twice: %s", out)
+	}
+}

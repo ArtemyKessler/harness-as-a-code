@@ -214,9 +214,11 @@ func TestUpHappyPath(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(s.state, "pki", "leaves", "registry.npmjs.org.key")); st.Mode().Perm() != 0o600 {
 		t.Fatal("leaf key must be 0600: the envoy runs as the host user")
 	}
-	cfg, _ := os.ReadFile(filepath.Join(s.deps.Home, ".ssh", "config"))
-	if !strings.HasPrefix(string(cfg), "Include ~/.config/hac/ssh/config.d/*\n") {
-		t.Fatalf("ssh config: %q", cfg)
+	if _, err := os.Stat(filepath.Join(s.deps.Home, ".ssh", "config")); err == nil {
+		t.Fatal("hac up without a terminal must not touch ~/.ssh/config")
+	}
+	if !strings.Contains(out, "ssh -F ") {
+		t.Fatalf("no ssh hint: %s", out)
 	}
 	entry, _ := os.ReadFile(filepath.Join(s.deps.Home, ".config", "hac", "ssh", "config.d", project))
 	if !strings.Contains(string(entry), "Host "+project+"\n") || !strings.Contains(string(entry), "Port 49153") {
@@ -868,5 +870,45 @@ func TestRunRefusesCloneHarnessDrift(t *testing.T) {
 	}
 	if s.dock.called(" agent codex") {
 		t.Fatal("agent started despite clone drift")
+	}
+}
+
+func TestSSHInclusionConsent(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".config", "hac", "ssh", "config.d"), 0o755)
+	cfg := filepath.Join(home, ".ssh", "config")
+	entry := filepath.Join(home, ".config", "hac", "ssh", "config.d", "p")
+	read := func() string { b, _ := os.ReadFile(cfg); return string(b) }
+	var out strings.Builder
+
+	// a "no" in a terminal leaves the file alone and is remembered
+	d := Deps{Home: home, TTY: true, Stdin: strings.NewReader("n\n")}
+	if err := sshInclusion(d, entry, "p", false, &out); err != nil || read() != "" {
+		t.Fatalf("declined: %v %q", err, read())
+	}
+	d.Stdin = strings.NewReader("y\n")
+	out.Reset()
+	if err := sshInclusion(d, entry, "p", false, &out); err != nil || read() != "" || strings.Contains(out.String(), "[y/N]") {
+		t.Fatalf("asked again after no: %v %q %s", err, read(), out.String())
+	}
+	// --ssh-config adds the line and keeps a backup
+	os.MkdirAll(filepath.Dir(cfg), 0o700)
+	os.WriteFile(cfg, []byte("Host x\n"), 0o600)
+	if err := sshInclusion(d, entry, "p", true, &out); err != nil || read() != "Include ~/.config/hac/ssh/config.d/*\nHost x\n" {
+		t.Fatalf("--ssh-config: %v %q", err, read())
+	}
+	if b, _ := os.ReadFile(cfg + ".hac-bak"); string(b) != "Host x\n" {
+		t.Fatalf("backup %q", b)
+	}
+
+	// a "yes" in a terminal adds it
+	home2 := t.TempDir()
+	os.MkdirAll(filepath.Join(home2, ".config", "hac", "ssh"), 0o755)
+	d2 := Deps{Home: home2, TTY: true, Stdin: strings.NewReader("yes\n")}
+	if err := sshInclusion(d2, entry, "p", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home2, ".ssh", "config")); !strings.HasPrefix(string(b), "Include ") {
+		t.Fatalf("yes: %q", b)
 	}
 }
