@@ -139,6 +139,18 @@ func runImportCmd(ctx context.Context, dir string, d Deps, o importOpts, stdout,
 	notes = append(notes, sn...)
 
 	in := importer.Inputs{Servers: servers, Settings: settings, Seed: seed, Copy: map[string][]byte{}}
+	// sandbox services from the project's compose file, app_env from its env template (dev services design §6)
+	cd, cn := importer.ReadCompose(repoFS)
+	notes = append(notes, cn...)
+	in.Compose = cd
+	for _, f := range importer.EnvExamples {
+		if b, err := fs.ReadFile(repoFS, f); err == nil {
+			app, gen, en := importer.SuggestEnv(f, b, cd)
+			in.AppEnv, in.Generated, in.EnvFile = app, gen, f
+			notes = append(notes, en...)
+			break
+		}
+	}
 	for _, pf := range src.Instructions {
 		if !interactive {
 			notes = append(notes, importer.Note{Text: fmt.Sprintf("%s (личные %s) не скопирован: запустите import в терминале, чтобы подключить его в личном слое", pf.Path, pf.Kind)})
