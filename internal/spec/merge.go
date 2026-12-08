@@ -84,6 +84,12 @@ func Merge(team, local *LoadResult) (*Resolved, []Violation) {
 		if len(l.AuthPolicy) > 0 {
 			add("local.field", "auth_policy", "auth_policy is set by the team layer")
 		}
+		for f, set := range map[string]bool{"services": len(l.Services) > 0, "generated": len(l.Generated) > 0,
+			"app_env": len(l.AppEnv) > 0, "agent_env": len(l.AgentEnv) > 0, "exec": len(l.Exec.Secrets)+len(l.Exec.Network) > 0} {
+			if set {
+				add("local.field", f, f+" is team-only; change it through a team request")
+			}
+		}
 		if len(l.Workspace.Seed) > 0 {
 			add("local.field", "workspace", "workspace is team-only; change it through a team request")
 		}
@@ -236,5 +242,10 @@ func clone(h *Harness) Harness {
 	c.Secrets = maps.Clone(h.Secrets)
 	c.Auth = maps.Clone(h.Auth)
 	c.AuthPolicy = maps.Clone(h.AuthPolicy)
+	c.Services = maps.Clone(h.Services)
+	c.Generated = slices.Clone(h.Generated)
+	c.AppEnv = maps.Clone(h.AppEnv)
+	c.AgentEnv = slices.Clone(h.AgentEnv)
+	c.Exec = Exec{Secrets: slices.Clone(h.Exec.Secrets), Network: slices.Clone(h.Exec.Network)}
 	return c
 }
