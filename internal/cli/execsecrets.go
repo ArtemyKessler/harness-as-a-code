@@ -48,7 +48,8 @@ func execWithSecrets(ctx context.Context, dir string, d Deps, names []string, ye
 	}
 
 	// the gate: what the human has not seen runs with real secrets only on a clear yes
-	autoFetch(ctx, dir, d, stdout, stderr)
+	// hac's own messages go to stderr: stdout belongs to the command (hac exec --secrets ... > file)
+	autoFetch(ctx, dir, d, stderr, stderr)
 	running := agentRunning(ctx, d, p)
 	why, err := unsavedWork(ctx, d, p, running, e.Volumes)
 	if err != nil {
@@ -62,20 +63,20 @@ func execWithSecrets(ctx context.Context, dir string, d Deps, names []string, ye
 		why = append(why, fmt.Sprintf("%d commit(s) in the agent's clone that are not on any host branch", n))
 	}
 	if len(why) > 0 {
-		fmt.Fprintln(stdout, "the command would run with real secrets over code you may not have reviewed:")
+		fmt.Fprintln(stderr, "the command would run with real secrets over code you may not have reviewed:")
 		for _, w := range why {
-			fmt.Fprintln(stdout, "  "+w)
+			fmt.Fprintln(stderr, "  "+w)
 		}
 		switch {
 		case yes:
 		case d.TTY:
-			fmt.Fprint(stdout, "run with real secrets anyway? [y/N] ")
+			fmt.Fprint(stderr, "run with real secrets anyway? [y/N] ")
 			line, _ := bufio.NewReader(d.Stdin).ReadString('\n')
 			if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 				return exitError{1}
 			}
 		default:
-			fmt.Fprintln(stdout, "review it (hac fetch, then git log agent/<branch>) or run with --yes")
+			fmt.Fprintln(stderr, "review it (hac fetch, then git log agent/<branch>) or run with --yes")
 			return exitError{1}
 		}
 	}

@@ -58,7 +58,7 @@ func TestExecSecretsNoTTYDirty(t *testing.T) {
 		return nil, false, nil
 	}
 	code, out, errOut := s.run("exec", "--secrets", "FACEIT_API_KEY", "--", "env")
-	if code != 1 || !strings.Contains(out, "uncommitted changes") || s.composeRun() != "" {
+	if code != 1 || !strings.Contains(errOut, "uncommitted changes") || s.composeRun() != "" {
 		t.Fatalf("code %d %s %s %v", code, out, errOut, s.dock.calls)
 	}
 }
@@ -71,9 +71,9 @@ func TestExecSecretsUnseenCommits(t *testing.T) {
 		}
 		return nil, false, nil
 	}
-	code, out, _ := s.run("exec", "--secrets", "FACEIT_API_KEY", "--", "env")
-	if code != 1 || !strings.Contains(out, "2 commit(s)") {
-		t.Fatalf("code %d %s", code, out)
+	code, out, errOut := s.run("exec", "--secrets", "FACEIT_API_KEY", "--", "env")
+	if code != 1 || !strings.Contains(errOut, "2 commit(s)") || strings.Contains(out, "commit") {
+		t.Fatalf("code %d %s %s", code, out, errOut)
 	}
 }
 
@@ -105,5 +105,13 @@ func TestExecSecretsAudit(t *testing.T) {
 	b, _ := os.ReadFile(hostLog(s.dir))
 	if !strings.Contains(string(b), `"hac.secrets":"FACEIT_API_KEY"`) || strings.Contains(string(b), "v-123") {
 		t.Fatalf("journal %s", b)
+	}
+}
+
+func TestExecSecretsStdoutIsTheCommands(t *testing.T) {
+	s := execSbx(t)
+	_, out, _ := s.run("exec", "--secrets", "FACEIT_API_KEY", "--yes", "--", "true")
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("hac wrote to stdout: %q", out)
 	}
 }
