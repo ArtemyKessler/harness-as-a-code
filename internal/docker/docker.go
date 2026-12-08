@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -15,6 +16,7 @@ import (
 type IO struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
+	Env            []string // extra NAME=value for the docker process (values never go on argv)
 }
 
 // Runner executes docker commands.
@@ -31,6 +33,9 @@ func Exec() Runner { return execRunner{} }
 func (execRunner) Run(ctx context.Context, st IO, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = st.Stdin, st.Stdout, st.Stderr
+	if len(st.Env) > 0 {
+		cmd.Env = append(os.Environ(), st.Env...)
+	}
 	return cmd.Run()
 }
 

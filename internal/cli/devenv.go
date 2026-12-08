@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
 
@@ -141,5 +142,66 @@ func writeDevEnv(ctx context.Context, p sandboxPaths, d Deps, e spec.Harness, st
 			return step("env", err)
 		}
 	}
+	return nil
+}
+
+// agentEnvSources hashes where each agent_env value comes from (never the values), so the
+// journal shows when a key's source changed (dev services design §4.5).
+func agentEnvSources(e spec.Harness) string {
+	var lines []string
+	for _, k := range e.AgentEnv {
+		src := e.Secrets[k]
+		where := "env:" + src.Env
+		switch {
+		case src.File != "":
+			where = "file:" + src.File
+		case src.Keychain != nil:
+			where = "keychain:" + src.Keychain.Service + "/" + src.Keychain.Account
+		}
+		lines = append(lines, k+"="+where)
+	}
+	slices.Sort(lines)
+	return sha([]byte(strings.Join(lines, "\n")))
+}
+
+// reportUnreadyServices prints the log tail of every sandbox service that did not get ready.
+func reportUnreadyServices(ctx context.Context, dk docker.Runner, p sandboxPaths, e spec.Harness, stdout io.Writer) {
+	if len(e.Services) == 0 {
+		return
+	}
+	states, err := servicesState(ctx, dk, p)
+	if err != nil {
+		return
+	}
+	for _, n := range sortedKeys(e.Services) {
+		if st := states[n]; st != "running" {
+			fmt.Fprintf(stdout, "service %s is not ready (%s); last log lines:\n", n, st)
+			_ = dk.Run(ctx, docker.IO{Stdout: stdout, Stderr: stdout}, docker.Compose(p.project, p.compose, "logs", "--tail", "50", n)...)
+		}
+	}
+}
+
+// resetService drops a service's data volume and starts it again (dev services design §4.4).
+func resetService(ctx context.Context, d Deps, p sandboxPaths, e spec.Harness, name string, stdout, stderr io.Writer) error {
+	sv, ok := e.Services[name]
+	if !ok {
+		return fmt.Errorf("no service %q; declared: %s", name, strings.Join(sortedKeys(e.Services), ", "))
+	}
+	quiet := docker.IO{Stdout: stderr, Stderr: stderr}
+	if err := d.Docker.Run(ctx, quiet, docker.Compose(p.project, p.compose, "rm", "-sf", name)...); err != nil {
+		return fmt.Errorf("stop %s: %w", name, err)
+	}
+	if sv.Data != "" {
+		if err := d.Docker.Run(ctx, quiet, "volume", "rm", p.project+"-svc-"+name); err != nil {
+			return fmt.Errorf("remove the data of %s: %w", name, err)
+		}
+	} else {
+		fmt.Fprintf(stdout, "service %s keeps no data volume; restarting it\n", name)
+	}
+	if err := d.Docker.Run(ctx, quiet, docker.Compose(p.project, p.compose, "up", "-d", "--wait", name)...); err != nil {
+		reportUnreadyServices(ctx, d.Docker, p, spec.Harness{Services: map[string]spec.Service{name: sv}}, stdout)
+		return fmt.Errorf("start %s: %w", name, err)
+	}
+	fmt.Fprintf(stdout, "service %s reset\n", name)
 	return nil
 }
