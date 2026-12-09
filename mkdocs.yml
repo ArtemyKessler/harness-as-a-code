@@ -8,7 +8,7 @@ repo_name: ArtemyKessler/harness-as-a-code
 edit_uri: edit/main/docs-site/
 docs_dir: docs-site
 site_dir: site
-copyright: Harness as Code contributors
+copyright: Copyright 2026 Artemii Kessler · Licensed under Apache-2.0
 
 theme:
   name: material

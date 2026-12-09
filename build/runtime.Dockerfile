@@ -4,6 +4,7 @@
 FROM scratch
 ARG TARGETARCH
 LABEL org.opencontainers.image.source="https://github.com/ArtemyKessler/harness-as-a-code" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="hac runtime: the linux hac binary and agent hook scripts for hac sandboxes"
 COPY hac-${TARGETARCH} /hac/hac
 COPY protect-paths /hac/protect-paths
