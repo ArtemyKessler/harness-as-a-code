@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/attest"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/basectx"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/ghci"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
@@ -53,6 +56,17 @@ func addCI(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Writer) {
 	cc.Flags().StringVar(&file, "file", "", "report written by hac ci plan")
 	_ = cc.MarkFlagRequired("file")
 	group.AddCommand(cc)
+	var platforms string
+	var push bool
+	bc := &cobra.Command{
+		Use: "build-base", Short: "Build (and push) the runtime.base image under its build-context tag", Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			return ciBuildBase(c.Context(), *dir, d, platforms, push, stdout, stderr)
+		},
+	}
+	bc.Flags().StringVar(&platforms, "platforms", strings.Join(lock.BasePlatforms, ","), "target platforms")
+	bc.Flags().BoolVar(&push, "push", false, "push the image to runtime.image")
+	group.AddCommand(bc)
 }
 
 func ciCheck(ctx context.Context, dir string, d Deps, stdout, stderr io.Writer) error {
@@ -196,4 +210,82 @@ func ciComment(ctx context.Context, d Deps, file string, stdout, stderr io.Write
 		return nil
 	}
 	return err
+}
+
+func ciBuildBase(ctx context.Context, dir string, d Deps, platforms string, push bool, stdout, stderr io.Writer) error {
+	r, _, vs, err := resolve(dir)
+	if err != nil {
+		return err
+	}
+	if err := report(stdout, vs); err != nil {
+		return err
+	}
+	rt := r.Team.Runtime
+	if rt.Base == "" {
+		fmt.Fprintln(stdout, "no runtime.base declared; nothing to build")
+		return nil
+	}
+	c, err := basectx.Load(dir, path.Clean(rt.Base), basectx.Index)
+	if err != nil {
+		return fmt.Errorf("runtime.base: %w", err)
+	}
+	hash := c.Hash()
+	tag := lock.BaseTag(rt.Image, hash)
+	output := func(digest string) error {
+		p := d.env("GITHUB_OUTPUT")
+		if p == "" {
+			return nil
+		}
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = fmt.Fprintf(f, "digest=%s\nimage=%s\n", digest, tag)
+		return err
+	}
+	if d.Resolvers.Image != nil {
+		if info, err := d.Resolvers.Image(tag); err == nil && lock.CheckImage(info, hash) == nil {
+			fmt.Fprintf(stdout, "base image ctx-%s already built (%s)\n", strings.TrimPrefix(hash, "sha256:")[:8], info.Digest)
+			return output(info.Digest)
+		} else if err != nil && !errors.Is(err, lock.ErrImageNotFound) {
+			return err
+		}
+	}
+	if platforms != strings.Join(lock.BasePlatforms, ",") {
+		fmt.Fprintln(stderr, "warning: building only "+platforms)
+	}
+	repo := d.env("GITHUB_REPOSITORY")
+	if repo == "" {
+		repo = "local"
+	}
+	server := d.env("GITHUB_SERVER_URL")
+	args := []string{"buildx", "build", "--platform", platforms, "-f", c.Dockerfile, "-t", tag,
+		"--label", lock.ContextLabel + "=" + hash, "--label", "dev.hac.repo=" + repo,
+		"--label", "dev.hac.commit=" + d.env("GITHUB_SHA")}
+	if server != "" && repo != "local" {
+		args = append(args, "--label", "dev.hac.run="+server+"/"+repo+"/actions/runs/"+d.env("GITHUB_RUN_ID"),
+			"--label", "org.opencontainers.image.source="+server+"/"+repo)
+	}
+	if push {
+		args = append(args, "--push")
+	}
+	args = append(args, "-")
+	pipeR, pipeW := io.Pipe()
+	go func() { pipeW.CloseWithError(c.WriteTar(pipeW)) }()
+	err = d.Docker.Run(ctx, docker.IO{Stdin: pipeR, Stdout: stderr, Stderr: stderr}, args...)
+	pipeR.Close()
+	if err != nil {
+		return fmt.Errorf("build %s: %w", tag, err)
+	}
+	if !push {
+		fmt.Fprintf(stdout, "built %s (not pushed)\n", tag)
+		return nil
+	}
+	info, err := d.Resolvers.Image(tag)
+	if err != nil {
+		return fmt.Errorf("pushed %s but cannot read it back: %w", tag, err)
+	}
+	fmt.Fprintf(stdout, "pushed %s (%s)\n", tag, info.Digest)
+	return output(info.Digest)
 }
