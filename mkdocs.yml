@@ -56,6 +56,7 @@ nav:
       - Services and app secrets: guides/services.md
       - Change requests and audit log: guides/requests.md
       - Clients (terminal, SSH, IDE): guides/clients.md
+      - CI for harness repositories: guides/ci.md
   - Reference:
       - CLI: reference/cli.md
       - harness.yaml: reference/harness-yaml.md

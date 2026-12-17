@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/attest"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/basectx"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/importer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
@@ -71,6 +74,8 @@ type Deps struct {
 	GOOS    string
 	// ImportRegistry answers package versions for hac import (nil: offline).
 	ImportRegistry importer.Registry
+	// Attest verifies a base image's attestation (attest.Verify).
+	Attest func(ctx context.Context, ref, owner string) error
 }
 
 // Run executes hac with real resolvers and returns the process exit code.
@@ -90,7 +95,7 @@ func DefaultDeps() Deps {
 		userCache = os.TempDir()
 	}
 	return Deps{
-		Resolvers: resolvers.Default(), HacVersion: version.Version,
+		Resolvers: resolvers.Default(), HacVersion: version.Version, Attest: attest.Verify,
 		Docker: docker.Exec(), Home: home, CacheHome: cacheHome, GitCache: filepath.Join(userCache, "hac", "git"),
 		UID: os.Getuid(), GID: os.Getgid(), Rand: rand.Reader, Now: time.Now, Getenv: os.Getenv,
 		GitIdentity: hostGitIdentity, Stdin: os.Stdin, TTY: isTerminal(os.Stdin),
@@ -139,6 +144,8 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 			} else {
 				lvs, warns := lock.Verify(r, fsys, l, d.HacVersion)
 				vs = append(vs, lvs...)
+				rvs, rwarns := verifyRuntime(dir, r, l)
+				vs, warns = append(vs, rvs...), append(warns, rwarns...)
 				for _, w := range warns {
 					fmt.Fprintln(stderr, "warning:", w)
 				}
@@ -219,6 +226,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	root.AddCommand(planCmd)
 
 	var upgrade bool
+	var only string
 	lockCmd := &cobra.Command{
 		Use: "lock", Short: "Resolve and pin external artifacts into harness.lock",
 		RunE: func(*cobra.Command, []string) error {
@@ -233,7 +241,21 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 			if err != nil && !upgrade {
 				return err
 			}
-			l, files, err := lock.Generate(r, fsys, prev, d.Resolvers, lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion})
+			opt := lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion, Only: only,
+				Warn: func(s string) { fmt.Fprintln(stderr, "warning:", s) }}
+			if base := r.Team.Runtime.Base; base != "" {
+				c, err := basectx.Load(dir, path.Clean(base), basectx.Index)
+				if err != nil {
+					return fmt.Errorf("runtime.base: %w", err)
+				}
+				if dirty, err := c.Dirty(); err != nil {
+					return err
+				} else if dirty {
+					return fmt.Errorf("runtime.base: commit or stage the changes in %s first (the base image is built from the git index)", c.Dir)
+				}
+				opt.Runtime = &lock.RuntimeInput{Context: c.Hash()}
+			}
+			l, files, err := lock.Generate(r, fsys, prev, d.Resolvers, opt)
 			if err != nil {
 				return err
 			}
@@ -255,6 +277,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 		},
 	}
 	lockCmd.Flags().BoolVar(&upgrade, "upgrade", false, "re-resolve every pin to the newest allowed version")
+	lockCmd.Flags().StringVar(&only, "only", "", `re-pin only this part and keep the rest of harness.lock ("runtime")`)
 	root.AddCommand(lockCmd)
 
 	root.AddCommand(&cobra.Command{
@@ -265,10 +288,20 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 		},
 	})
 
-	root.AddCommand(&cobra.Command{
+	var withCI, attestCI, forceCI bool
+	initCmd := &cobra.Command{
 		Use: "init", Short: "Create a starter harness in this repository",
-		RunE: func(*cobra.Command, []string) error { return initRepo(dir, stdout) },
-	})
+		RunE: func(*cobra.Command, []string) error {
+			if withCI {
+				return writeCIWorkflow(dir, d, attestCI, forceCI, stdout, stderr)
+			}
+			return initRepo(dir, stdout)
+		},
+	}
+	initCmd.Flags().BoolVar(&withCI, "ci", false, "write only the GitHub Actions workflow "+workflowPath)
+	initCmd.Flags().BoolVar(&attestCI, "attest", false, "with --ci: attest the base image (public repos or GitHub Enterprise Cloud)")
+	initCmd.Flags().BoolVar(&forceCI, "force", false, "with --ci: overwrite an existing workflow")
+	root.AddCommand(initCmd)
 
 	var o upOpts
 	upCmd := &cobra.Command{
@@ -294,6 +327,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addMCPCommands(root, &dir, d, stdout, stderr)
 	addEgress(root, &dir, d, stdout, stderr)
 	addImport(root, &dir, d, stdout, stderr)
+	addCI(root, &dir, d, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError
@@ -319,6 +353,19 @@ func resolve(dir string) (*spec.Resolved, fs.FS, []spec.Violation, error) {
 		return nil, nil, nil, err
 	}
 	return r, fsys, vs, nil
+}
+
+// verifyRuntime checks the runtime.base pin against the build context in the git index.
+func verifyRuntime(dir string, r *spec.Resolved, l *lock.Lock) ([]spec.Violation, []string) {
+	base := r.Team.Runtime.Base
+	if base == "" {
+		return nil, nil
+	}
+	c, err := basectx.Load(dir, path.Clean(base), basectx.Index)
+	if err != nil {
+		return []spec.Violation{{Rule: "runtime.context", Path: "runtime.base", Msg: err.Error()}}, nil
+	}
+	return lock.VerifyRuntime(r.Team, l, c.Hash())
 }
 
 func report(w io.Writer, vs []spec.Violation) error {
@@ -423,8 +470,7 @@ func writeRender(out string, files map[string]render.FileSet, snap plan.Snapshot
 }
 
 func initRepo(dir string, stdout io.Writer) error {
-	guard := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": render.GuardCommand}}}}
-	hooksDoc := render.JSON(map[string]any{"hooks": map[string]any{"SessionStart": guard}})
+	hooksDoc := initGuardDoc()
 	files := map[string][]byte{
 		"harness.yaml":          []byte(initHarness),
 		"harness/rules/.keep":   nil,

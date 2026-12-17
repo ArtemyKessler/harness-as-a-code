@@ -20,4 +20,5 @@ const codeownersHint = `Add to CODEOWNERS so harness changes need review:
   .agents/            @your-team
   AGENTS.md           @your-team
   CLAUDE.md           @your-team
+  /.github/workflows/hac.yml @your-team
 `

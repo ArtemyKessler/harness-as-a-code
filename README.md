@@ -32,7 +32,7 @@ Go 1.24 (`GOTOOLCHAIN=local`).
 hac init        # стартовый harness.yaml
 hac import      # черновики harness.yaml из существующих конфигов Claude Code и Codex
 hac validate    # схема, политики, harness.lock
-hac lock        # закрепить версии агентов, digest образов MCP, пакеты MCP, git-скиллы
+hac lock        # закрепить версии агентов, digest образов MCP и базового образа, пакеты MCP, git-скиллы
 hac plan        # что изменится в окружении агента
 ```
 
@@ -239,6 +239,14 @@ hac logs --json                   # строки OTel
 - `HAC_E2E_INTERNET=1` — ещё и доступ к реестру через перехват TLS (нужен прямой интернет из контейнеров);
 - `HAC_E2E_PROXY_CA=<файл>` — для окружений, где интернет доступен только через HTTPS-прокси на loopback с перехватом TLS и без зеркал Debian: тесты берут подготовленную базу `e2e/testdata/prepared-base.Dockerfile` и пробрасывают прокси в сборки;
 - `HAC_E2E_KEEP=1` — не удалять песочницу после тестов.
+
+## CI для репозиториев с харнессом
+
+```sh
+hac init --ci    # .github/workflows/hac.yml
+```
+
+На каждый PR workflow запускает `hac ci check` (декларация, lock, личный слой не закоммичен, guard-хуки не изменены, базовый образ есть в реестре для amd64 и arm64), пишет в PR комментарий с изменениями окружения агента (`hac ci plan` и `hac ci comment`; сеть, секреты, права, MCP и хуки идут сверху) и собирает базовый образ из `runtime.base` в `runtime.image` с тегом по хэшу контекста сборки (`hac ci build-base`). Хэш считается по индексу git, поэтому checkout на Windows с CRLF даёт тот же хэш, что CI. После сборки digest в `harness.lock` записывает `hac lock` (или бот через GitHub App, если команда его настроила), и `hac up` у всех тянет образ по digest. Workflow не использует `pull_request_target`; actions закреплены по SHA. Подробности: [docs-site/guides/ci.md](docs-site/guides/ci.md).
 
 ## Лицензия
 

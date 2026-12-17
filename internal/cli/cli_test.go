@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,6 +41,15 @@ func fakeDeps() Deps {
 		},
 		Digest: func(string) (string, error) { return "sha256:" + strings.Repeat("a", 64), nil },
 		Git:    func(string, string) (string, string, error) { return "", "", fmt.Errorf("no git in tests") },
+		// Image answers every ctx-<hex> tag with a matching two-platform image when fakeImages is set.
+		Image: func(ref string) (lock.ImageInfo, error) {
+			_, tag, _ := strings.Cut(ref[strings.LastIndex(ref, "/"):], ":")
+			if !fakeImages || !strings.HasPrefix(tag, "ctx-") {
+				return lock.ImageInfo{}, lock.ErrImageNotFound
+			}
+			return lock.ImageInfo{Digest: "sha256:" + strings.Repeat("b", 64), Platforms: lock.BasePlatforms,
+				Labels: map[string]string{lock.ContextLabel: "sha256:" + strings.TrimPrefix(tag, "ctx-")}}, nil
+		},
 		Package: func(p spec.Package) (string, map[string][]byte, error) {
 			return "1.4.2", map[string][]byte{"package.json": []byte("{}\n"), "package-lock.json": []byte("{\"lockfileVersion\":3}\n")}, nil
 		},
@@ -47,6 +57,9 @@ func fakeDeps() Deps {
 }
 
 var failVersions bool
+
+// fakeImages makes the fake registry answer base-image tags.
+var fakeImages bool
 
 func run(args ...string) (int, string, string) {
 	var o, e bytes.Buffer
@@ -272,5 +285,58 @@ func TestVersion(t *testing.T) {
 	code, out, _ := run("version")
 	if code != 0 || !strings.Contains(out, "hac dev") || !strings.Contains(out, "runtime image: hac-runtime:dev") {
 		t.Errorf("version: %d %q", code, out)
+	}
+}
+
+func gitRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := repo(t, files)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-q", "--no-verify", "-m", "init"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	return dir
+}
+
+const runtimeYAML = "version: 1\nagents:\n  claude-code: { version: \"2.x\" }\nruntime: { base: harness/runtime/Dockerfile, image: ghcr.io/acme/app/hac-base }\n"
+
+func TestLockRuntimeContext(t *testing.T) {
+	dir := gitRepo(t, map[string]string{"harness.yaml": runtimeYAML, "harness/runtime/Dockerfile": "FROM debian\n"})
+	code, out, e := run("-C", dir, "lock")
+	if code != 0 || !strings.Contains(e, "not built yet") {
+		t.Fatalf("lock: %d %s %s", code, out, e)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "harness.lock"))
+	if !strings.Contains(string(b), `"context": "sha256:`) || !strings.Contains(string(b), `"image": "ghcr.io/acme/app/hac-base"`) {
+		t.Fatalf("lock: %s", b)
+	}
+	if code, out, _ := run("-C", dir, "validate"); code != 0 {
+		t.Fatalf("validate: %s", out)
+	}
+	os.WriteFile(filepath.Join(dir, "harness/runtime/Dockerfile"), []byte("FROM other\n"), 0o644)
+	exec.Command("git", "-C", dir, "add", "-A").Run()
+	if code, out, _ := run("-C", dir, "validate"); code != 1 || !strings.Contains(out, "build context changed") {
+		t.Fatalf("validate after change: %d %s", code, out)
+	}
+}
+
+func TestLockRefusesDirtyContext(t *testing.T) {
+	dir := gitRepo(t, map[string]string{"harness.yaml": runtimeYAML, "harness/runtime/Dockerfile": "FROM debian\n"})
+	os.WriteFile(filepath.Join(dir, "harness/runtime/Dockerfile"), []byte("FROM other\n"), 0o644)
+	code, out, e := run("-C", dir, "lock")
+	if code == 0 || !strings.Contains(out+e, "commit or stage the changes in harness/runtime") {
+		t.Fatalf("lock: %d %s %s", code, out, e)
+	}
+}
+
+func TestLockOnlyRuntime(t *testing.T) {
+	dir := gitRepo(t, map[string]string{"harness.yaml": runtimeYAML, "harness/runtime/Dockerfile": "FROM debian\n"})
+	if code, _, e := run("-C", dir, "lock", "--only", "runtime"); code == 0 || !strings.Contains(e, "run hac lock first") {
+		t.Fatalf("only without lock: %d %s", code, e)
+	}
+	run("-C", dir, "lock")
+	if code, _, e := run("-C", dir, "lock", "--only", "runtime"); code != 0 {
+		t.Fatalf("only runtime: %s", e)
 	}
 }

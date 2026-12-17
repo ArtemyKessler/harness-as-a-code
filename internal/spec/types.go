@@ -3,6 +3,7 @@ package spec
 
 import (
 	"fmt"
+	"path"
 
 	"gopkg.in/yaml.v3"
 )
@@ -94,7 +95,12 @@ type Agent struct {
 type Runtime struct {
 	Backend string `yaml:"backend"`
 	Base    string `yaml:"base"`
+	Image   string `yaml:"image"`  // registry repository of the CI-built base image (plan 6)
+	Attest  bool   `yaml:"attest"` // verify GitHub artifact attestations of the base image
 }
+
+// ContextDir is the build context of a runtime.base Dockerfile: its directory.
+func ContextDir(base string) string { return path.Dir(path.Clean(base)) }
 
 // MCP is an MCP server. Exactly one of Image, Command, Package or URL is set (Kind).
 // All but URL with auth: oauth run in their own container behind the bridge.

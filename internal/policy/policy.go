@@ -143,6 +143,7 @@ func Check(r *spec.Resolved, fsys fs.FS) []spec.Violation {
 		}
 	}
 	vs = append(vs, checkDevEnv(e)...)
+	vs = append(vs, checkRuntime(e.Runtime)...)
 	sort.SliceStable(vs, func(i, j int) bool { return vs[i].Path < vs[j].Path })
 	return vs
 }

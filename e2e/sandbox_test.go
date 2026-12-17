@@ -102,7 +102,8 @@ func setup() (*env, error) {
 	if err := os.Chmod(work, 0o755); err != nil {
 		return s, err
 	}
-	if err := run(root, "go", "build", "-o", s.bin, "./cmd/hac"); err != nil {
+	// -tags e2e: HAC_TEST_PLATFORMS may narrow the base-image platforms (no QEMU here)
+	if err := run(root, "go", "build", "-tags", "e2e", "-o", s.bin, "./cmd/hac"); err != nil {
 		return s, err
 	}
 	if err := os.CopyFS(s.repo, os.DirFS(filepath.Join(root, "e2e", "testdata", "repo"))); err != nil {
@@ -151,7 +152,7 @@ exec:
 	var dockerConfig string
 	if ca := os.Getenv("HAC_E2E_PROXY_CA"); ca != "" {
 		s.prepared = true
-		harness += "runtime: { base: ./harness/e2e/base.Dockerfile }\n"
+		harness += "runtime: { base: ./harness/e2e/base.Dockerfile, image: ghcr.io/acme/e2e/hac-base }\n"
 		if err := os.MkdirAll(filepath.Join(s.repo, "harness", "e2e"), 0o755); err != nil {
 			return s, err
 		}

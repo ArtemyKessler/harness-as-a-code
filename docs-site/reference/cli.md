@@ -9,10 +9,20 @@ Every command takes `-C, --chdir <dir>` (repository root, default `.`). Exit cod
 | `hac init` | Create a starter harness: `harness.yaml`, `harness/rules/`, host guard hooks, `.gitignore` entries; prints a `CODEOWNERS` snippet. |
 | `hac import [--home <dir>] [--force] [--non-interactive] [--offline]` | Draft `harness.yaml` and `harness.local.yaml` from existing Claude Code and Codex configs. See [Import](../guides/import.md). |
 | `hac validate` | Check the declaration, policies and that `harness.lock` matches. Offline. |
-| `hac lock [--upgrade]` | Resolve and pin external artifacts into `harness.lock`. `--upgrade` re-resolves every pin to the newest allowed version. |
+| `hac init --ci [--attest] [--force]` | Write the GitHub Actions workflow `.github/workflows/hac.yml`. See [CI](../guides/ci.md). |
+| `hac lock [--upgrade] [--only runtime]` | Resolve and pin external artifacts into `harness.lock`. `--upgrade` re-resolves every pin to the newest allowed version; `--only runtime` re-pins only the base image. |
 | `hac plan [--against <snapshot>] [--json]` | Show how the agent environment would change: permissions, network, MCP, context, personal items. |
 | `hac render [--out <dir>]` | Render native agent configs and the plan snapshot (default `.hac/render`). |
 | `hac version` | Print the `hac` version and the runtime image it uses. |
+
+## CI
+
+| Command | What it does |
+|---|---|
+| `hac ci check` | Everything a harness pull request must pass: `validate`, no committed personal layer, untouched guard hooks, the locked base image in the registry. |
+| `hac ci plan --base <ref> [--format markdown\|json] [--out <file>]` | The environment diff against the merge base with `<ref>`, team layer only. |
+| `hac ci comment --file <plan.md>` | Post or update the plan comment on the pull request and write the job summary. |
+| `hac ci build-base [--push] [--platforms <list>]` | Build `runtime.base` from the git index and push it as `<runtime.image>:ctx-<hash>`; skips an existing image. |
 
 ## Sandbox
 

@@ -14,6 +14,7 @@ type Resolvers struct {
 	Versions func(pkg string) ([]string, error)                       // all published versions of a package
 	Digest   func(ref string) (string, error)                         // "sha256:<hex>" for repo:tag
 	Git      func(url, ref string) (commit, sha256 string, err error) // content hash from git objects
+	Image    func(ref string) (ImageInfo, error)                      // platforms and labels of repo:tag; ErrImageNotFound
 	// Package resolves a package MCP to an exact version and its lockfiles (LockFiles, by base name).
 	Package func(p spec.Package) (version string, files map[string][]byte, err error)
 }

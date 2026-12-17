@@ -34,3 +34,49 @@ jobs:
         run: |
           sh -n install.sh
           shellcheck install.sh
+
+  # The CI commands on a throwaway harness repository, the way a user's workflow runs them.
+  hac-ci-selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build hac
+        run: go build -o "$RUNNER_TEMP/bin/hac" ./cmd/hac && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: init, lock, ci check, ci plan
+        run: |
+          set -euo pipefail
+          r="$RUNNER_TEMP/selftest"
+          mkdir -p "$r" && cd "$r"
+          git init -q -b main
+          git config user.name ci && git config user.email ci@example.com
+          hac init > /dev/null
+          hac lock
+          git add -A && git commit -qm base
+          git checkout -qb pr
+          sed -i 's/api.openai.com]/api.openai.com, example.com]/' harness.yaml
+          hac lock
+          git commit -qam "widen egress"
+          hac init --ci
+          test -f .github/workflows/hac.yml
+          hac ci check
+          hac ci plan --base main --out plan.md
+          cat plan.md
+          grep -q "Needs attention" plan.md
+          grep -q "example.com" plan.md
+
+  # setup-hac installs a published release and checks its checksum.
+  setup-hac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./setup-hac
+        with:
+          version: v0.1.0
+      - run: hac version | grep -q "hac v0.1.0"

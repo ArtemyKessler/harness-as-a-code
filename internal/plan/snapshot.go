@@ -206,6 +206,13 @@ func Pins(l *lock.Lock) map[string]string {
 	}
 	for k, pin := range l.Images {
 		p["image:"+k] = pin.Digest
+		if k == "runtime" && pin.Context != "" {
+			d := "@" + pin.Digest
+			if pin.Digest == "" {
+				d = " (not built)"
+			}
+			p["image:"+k] = pin.Image + d + " context=" + pin.Context
+		}
 	}
 	for k, pin := range l.Skills {
 		p["skill:"+k] = pin.Commit + " " + pin.SHA256

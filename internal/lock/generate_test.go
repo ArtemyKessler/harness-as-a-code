@@ -53,7 +53,7 @@ func resolved(t *testing.T, fsys fs.FS) *spec.Resolved {
 
 func gen(t *testing.T, fsys fs.FS, f *fakes, prev *Lock, upgrade bool) *Lock {
 	t.Helper()
-	l, _, err := Generate(resolved(t, fsys), fsys, prev, f.resolvers(), Options{Upgrade: upgrade, HacVersion: "v0.1.0"})
+	l, _, err := Generate(resolved(t, fsys), fsys, prev, f.resolvers(), Options{Upgrade: upgrade, HacVersion: "v0.1.0", Runtime: &RuntimeInput{Context: "sha256:" + hex64}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestGenerateFull(t *testing.T) {
 	if g := l.Images["mcp:github"]; g.Digest != "sha256:"+strings.Repeat("0", 64) || f.calls["digest"] != 0 {
 		t.Fatalf("github %+v calls %d", g, f.calls["digest"])
 	}
-	if l.Images["runtime"].Dockerfile == "" || l.Images["runtime"].Digest != "" {
+	if l.Images["runtime"].Context == "" || l.Images["runtime"].Digest != "" {
 		t.Fatalf("runtime %+v", l.Images["runtime"])
 	}
 	if s := l.Skills["git+https://github.com/acme/team-skills@v1.4"]; s.Commit != hex64[:40] || s.SHA256 == "" {
@@ -126,22 +126,6 @@ func TestGenerateTagImage(t *testing.T) {
 	gen(t, fsys, f, l, false)
 	if f.calls["digest"] != 0 {
 		t.Fatal("digest re-resolved without upgrade")
-	}
-}
-
-func TestGenerateRuntimeDigestReset(t *testing.T) {
-	fsys := fixture(t)
-	f := newFakes()
-	l := gen(t, fsys, f, nil, false)
-	rt := l.Images["runtime"]
-	rt.Digest = "sha256:" + hex64 // as if CI built it
-	l.Images["runtime"] = rt
-	if gen(t, fsys, f, l, false).Images["runtime"].Digest != rt.Digest {
-		t.Fatal("unchanged Dockerfile lost the digest")
-	}
-	fsys["harness/Dockerfile"] = &fstest.MapFile{Data: []byte("FROM other\n")}
-	if d := gen(t, fsys, f, l, false).Images["runtime"].Digest; d != "" {
-		t.Fatalf("changed Dockerfile kept digest %s", d)
 	}
 }
 

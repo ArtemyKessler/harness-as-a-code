@@ -1,0 +1,117 @@
+# Harness CI, written by hac init --ci (hac v0.2.0). Regenerate with hac init --ci --force.
+# What it does: https://artemykessler.github.io/harness-as-a-code/guides/ci/
+name: hac
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: hac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ArtemyKessler/harness-as-a-code/setup-hac@v0.2.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: hac ci check
+
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ArtemyKessler/harness-as-a-code/setup-hac@v0.2.0
+      - run: hac ci plan --base "origin/$BASE_REF" --out "$RUNNER_TEMP/hac-plan.md" --full-out "$RUNNER_TEMP/hac-plan-full.md"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+      - run: hac ci comment --file "$RUNNER_TEMP/hac-plan.md"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hac-plan
+          path: ${{ runner.temp }}/hac-plan-full.md
+
+  base-image:
+    # a fork PR's token cannot push packages; only this repository's branches build the base image
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ArtemyKessler/harness-as-a-code/setup-hac@v0.2.0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        run: hac ci build-base --push
+
+  # Optional bot: with a GitHub App (variable HAC_APP_ID, secret HAC_APP_PRIVATE_KEY) the new
+  # digest is committed to the PR branch; without it, run hac lock yourself and commit harness.lock.
+  # It runs apart from base-image, so the app key never shares a job with the PR's Dockerfile build.
+  lock-bot:
+    needs: base-image
+    if: vars.HAC_APP_ID != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.head_ref }}
+      - uses: ArtemyKessler/harness-as-a-code/setup-hac@v0.2.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.HAC_APP_ID }}
+          private-key: ${{ secrets.HAC_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+          BOT: ${{ steps.app-token.outputs.app-slug }}[bot]
+          HEAD_REF: ${{ github.head_ref }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          hac lock --only runtime
+          if git diff --quiet -- harness.lock; then exit 0; fi
+          git -c user.name="$BOT" -c user.email="$BOT@users.noreply.github.com" commit -m "hac: lock base image" -- harness.lock
+          git push "https://x-access-token:${TOKEN}@${SERVER#https://}/${REPO}.git" "HEAD:${HEAD_REF}"
