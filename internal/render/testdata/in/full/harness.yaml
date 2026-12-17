@@ -2,7 +2,7 @@ version: 1
 agents:
   claude-code: { version: "2.x" }
   codex:       { version: "0.x" }
-runtime: { backend: compose, base: ./harness/Dockerfile }
+runtime: { backend: compose, base: ./harness/Dockerfile, image: ghcr.io/acme/app/hac-base }
 instructions:
   - ./AGENTS.md
   - ./harness/rules/*.md

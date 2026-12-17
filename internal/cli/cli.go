@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/basectx"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/importer"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
@@ -139,6 +141,8 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 			} else {
 				lvs, warns := lock.Verify(r, fsys, l, d.HacVersion)
 				vs = append(vs, lvs...)
+				rvs, rwarns := verifyRuntime(dir, r, l)
+				vs, warns = append(vs, rvs...), append(warns, rwarns...)
 				for _, w := range warns {
 					fmt.Fprintln(stderr, "warning:", w)
 				}
@@ -219,6 +223,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	root.AddCommand(planCmd)
 
 	var upgrade bool
+	var only string
 	lockCmd := &cobra.Command{
 		Use: "lock", Short: "Resolve and pin external artifacts into harness.lock",
 		RunE: func(*cobra.Command, []string) error {
@@ -233,7 +238,21 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 			if err != nil && !upgrade {
 				return err
 			}
-			l, files, err := lock.Generate(r, fsys, prev, d.Resolvers, lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion})
+			opt := lock.Options{Upgrade: upgrade, HacVersion: d.HacVersion, Only: only,
+				Warn: func(s string) { fmt.Fprintln(stderr, "warning:", s) }}
+			if base := r.Team.Runtime.Base; base != "" {
+				c, err := basectx.Load(dir, path.Clean(base), basectx.Index)
+				if err != nil {
+					return fmt.Errorf("runtime.base: %w", err)
+				}
+				if dirty, err := c.Dirty(); err != nil {
+					return err
+				} else if dirty {
+					return fmt.Errorf("runtime.base: commit or stage the changes in %s first (the base image is built from the git index)", c.Dir)
+				}
+				opt.Runtime = &lock.RuntimeInput{Context: c.Hash()}
+			}
+			l, files, err := lock.Generate(r, fsys, prev, d.Resolvers, opt)
 			if err != nil {
 				return err
 			}
@@ -255,6 +274,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 		},
 	}
 	lockCmd.Flags().BoolVar(&upgrade, "upgrade", false, "re-resolve every pin to the newest allowed version")
+	lockCmd.Flags().StringVar(&only, "only", "", `re-pin only this part and keep the rest of harness.lock ("runtime")`)
 	root.AddCommand(lockCmd)
 
 	root.AddCommand(&cobra.Command{
@@ -319,6 +339,19 @@ func resolve(dir string) (*spec.Resolved, fs.FS, []spec.Violation, error) {
 		return nil, nil, nil, err
 	}
 	return r, fsys, vs, nil
+}
+
+// verifyRuntime checks the runtime.base pin against the build context in the git index.
+func verifyRuntime(dir string, r *spec.Resolved, l *lock.Lock) ([]spec.Violation, []string) {
+	base := r.Team.Runtime.Base
+	if base == "" {
+		return nil, nil
+	}
+	c, err := basectx.Load(dir, path.Clean(base), basectx.Index)
+	if err != nil {
+		return []spec.Violation{{Rule: "runtime.context", Path: "runtime.base", Msg: err.Error()}}, nil
+	}
+	return lock.VerifyRuntime(r.Team, l, c.Hash())
 }
 
 func report(w io.Writer, vs []spec.Violation) error {

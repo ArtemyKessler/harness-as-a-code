@@ -98,19 +98,7 @@ func Verify(r *spec.Resolved, fsys fs.FS, l *Lock, hacVersion string) (vs []spec
 		}
 	}
 	if t.Runtime.Base != "" {
-		images["runtime"] = true
-		p := path.Clean(t.Runtime.Base)
-		pin, ok := l.Images["runtime"]
-		if !ok || pin.Ref != p {
-			stale("runtime.base", "runtime image is not locked")
-		} else {
-			if h, err := HashFile(fsys, p); err != nil || h != pin.Dockerfile {
-				add("lock.hash-mismatch", p, "Dockerfile changed since hac lock")
-			}
-			if pin.Digest == "" {
-				warns = append(warns, "runtime image not built yet (CI builds it, plan 6)")
-			}
-		}
+		images["runtime"] = true // checked by VerifyRuntime
 	}
 	for _, k := range keys(l.Packages) {
 		if !pkgs[k] {

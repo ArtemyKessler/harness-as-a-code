@@ -75,15 +75,6 @@ func TestVerifyHacVersion(t *testing.T) {
 	}
 }
 
-func TestVerifyRuntimeNotBuilt(t *testing.T) {
-	fsys := fixture(t)
-	l := gen(t, fsys, newFakes(), nil, false)
-	_, warns := Verify(resolved(t, fsys), fsys, l, "v0.1.0")
-	if !strings.Contains(strings.Join(warns, "\n"), "runtime image not built yet") {
-		t.Fatalf("%v", warns)
-	}
-}
-
 func TestVerifyIgnoresLocalLayer(t *testing.T) {
 	fsys := fixture(t)
 	l := gen(t, fsys, newFakes(), nil, false)

@@ -132,9 +132,16 @@ func newSbx(t *testing.T, files map[string]string) *sbx {
 			all[k] = v
 		}
 	}
-	dir := locked(t, all)
+	dir := repo(t, all)
 	for _, d := range []string{".git/objects", ".git/refs/heads"} { // a repository git itself accepts
 		os.MkdirAll(filepath.Join(dir, d), 0o755)
+	}
+	// stage first: hac lock hashes the base-image context from the git index
+	if out, err := exec.Command("git", "-C", dir, "add", "-A").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v %s", err, out)
+	}
+	if code, out, e := run("-C", dir, "lock"); code != 0 {
+		t.Fatalf("lock: code=%d out=%s err=%s", code, out, e)
 	}
 	// one commit: hac up clones HEAD for the agent
 	for _, args := range [][]string{{"add", "-A"}, {"-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-q", "--no-verify", "-m", "init"}} {

@@ -48,9 +48,13 @@ type AgentPin struct {
 	Version string `json:"version"`
 }
 
-// ImagePin pins an image. Dockerfile is set only for "runtime"; its Digest stays empty until CI builds it.
+// ImagePin pins an image. For "runtime", Ref is the Dockerfile, Image the registry repository and
+// Context the build-context hash (CI design §5.2); its Digest stays empty until CI builds it.
+// Dockerfile is the hash of hac 0.1 runtime pins, kept only so old locks parse.
 type ImagePin struct {
 	Ref        string `json:"ref"`
+	Image      string `json:"image,omitempty"`
+	Context    string `json:"context,omitempty"`
 	Digest     string `json:"digest"`
 	Dockerfile string `json:"dockerfile,omitempty"`
 }
@@ -124,6 +128,9 @@ func (l *Lock) Check() []spec.Violation {
 		}
 		if p.Dockerfile != "" && !digestRe.MatchString(p.Dockerfile) {
 			bad("images."+k+".dockerfile", "not a sha256 hash")
+		}
+		if p.Context != "" && !digestRe.MatchString(p.Context) {
+			bad("images."+k+".context", "not a sha256 hash")
 		}
 	}
 	for _, k := range keys(l.Skills) {

@@ -12,6 +12,9 @@ import (
 type Options struct {
 	Upgrade    bool
 	HacVersion string
+	Runtime    *RuntimeInput // required when runtime.base is declared
+	Only       string        // "" or "runtime": re-pin only the base image, copy the rest of prev
+	Warn       func(string)  // receives non-fatal findings (e.g. base image not built yet)
 }
 
 // Generate pins everything external or executable in the team layer. prev may be nil; without
@@ -21,7 +24,15 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 	if prev == nil {
 		prev = &Lock{}
 	}
+	if opt.Warn == nil {
+		opt.Warn = func(string) {}
+	}
 	t := r.Team
+	if opt.Only == "runtime" {
+		return onlyRuntime(t, prev, res, opt)
+	} else if opt.Only != "" {
+		return nil, nil, fmt.Errorf("--only %s: only \"runtime\" is supported", opt.Only)
+	}
 	l := &Lock{
 		LockVersion: 1,
 		Hac:         opt.HacVersion,
@@ -90,14 +101,9 @@ func Generate(r *spec.Resolved, fsys fs.FS, prev *Lock, res Resolvers, opt Optio
 	}
 
 	if t.Runtime.Base != "" {
-		p := path.Clean(t.Runtime.Base)
-		h, err := HashFile(fsys, p)
+		pin, err := pinRuntime(t.Runtime, prev, res, opt)
 		if err != nil {
-			return nil, nil, fmt.Errorf("runtime.base: %w", err)
-		}
-		pin := ImagePin{Ref: p, Dockerfile: h}
-		if old := prev.Images["runtime"]; old.Dockerfile == h {
-			pin.Digest = old.Digest
+			return nil, nil, err
 		}
 		l.Images["runtime"] = pin
 	}

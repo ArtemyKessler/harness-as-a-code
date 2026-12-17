@@ -15,6 +15,7 @@ type fakes struct {
 	calls    map[string]int
 	fail     string            // resolver name that fails: "versions", "digest", "git", "package"
 	pkgs     map[string]string // package name → version the fake resolves
+	images   map[string]ImageInfo
 }
 
 func newFakes() *fakes {
@@ -63,6 +64,14 @@ func (f *fakes) resolvers() Resolvers {
 				return v, map[string][]byte{"requirements.txt": []byte(p.Name + "==" + v + " --hash=sha256:00\n")}, nil
 			}
 			return v, map[string][]byte{"package.json": []byte(`{"dependencies":{"` + p.Name + `":"` + v + `"}}`), "package-lock.json": []byte(`{"v":"` + v + `"}`)}, nil
+		},
+		Image: func(ref string) (ImageInfo, error) {
+			f.calls["image"]++
+			info, ok := f.images[ref]
+			if !ok {
+				return ImageInfo{}, ErrImageNotFound
+			}
+			return info, nil
 		},
 		Git: func(url, ref string) (string, string, error) {
 			f.calls["git"]++
