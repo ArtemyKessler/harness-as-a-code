@@ -253,3 +253,26 @@ func TestDirtyIgnoresDockerignored(t *testing.T) {
 		t.Fatal("changed .dockerignore not dirty")
 	}
 }
+
+// The hash joins records with \t and \n, so a path holding them could mimic two entries.
+func TestLoadRejectsControlCharsInPaths(t *testing.T) {
+	for _, name := range []string{"a\nb", "a\tb", "a\x01b"} {
+		files := map[string]string{}
+		for k, v := range base {
+			files[k] = v
+		}
+		files["harness/runtime/scripts/"+name] = "x"
+		_, err := Load(newRepo(t, files), df, Index)
+		if err == nil || !strings.Contains(err.Error(), "control character") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	// outside the context it does not matter
+	files := map[string]string{"src/a\nb": "x"}
+	for k, v := range base {
+		files[k] = v
+	}
+	if _, err := Load(newRepo(t, files), df, Index); err != nil {
+		t.Fatal(err)
+	}
+}

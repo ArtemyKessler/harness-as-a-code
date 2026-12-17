@@ -81,6 +81,9 @@ func Load(repoRoot, dockerfile string, src Source) (*Context, error) {
 	slices.SortFunc(keep, func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
 	var total int64
 	for _, e := range keep {
+		if strings.ContainsFunc(e.Path, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return nil, fmt.Errorf("%s/%q: file names with a control character are not allowed in the build context", dir, e.Path)
+		}
 		total += e.Size
 		if e.Mode == 0o120000 {
 			target := c.links[e.Path]

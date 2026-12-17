@@ -110,8 +110,6 @@ jobs:
       id-token: write
       attestations: write
 {{- end}}
-    env:
-      HAC_APP_ID: ${{"{{"}} vars.HAC_APP_ID {{"}}"}}
     steps:
       - uses: {{pin "actions/checkout"}}
         with:
@@ -133,22 +131,35 @@ jobs:
           subject-digest: ${{"{{"}} steps.build.outputs.digest {{"}}"}}
           push-to-registry: true
 {{- end}}
-      # Optional bot: with a GitHub App (variable HAC_APP_ID, secret HAC_APP_PRIVATE_KEY) the new
-      # digest is committed to the PR branch; without it, run hac lock yourself and commit harness.lock.
+
+  # Optional bot: with a GitHub App (variable HAC_APP_ID, secret HAC_APP_PRIVATE_KEY) the new
+  # digest is committed to the PR branch; without it, run hac lock yourself and commit harness.lock.
+  # It runs apart from base-image, so the app key never shares a job with the PR's Dockerfile build.
+  lock-bot:
+    needs: base-image
+    if: vars.HAC_APP_ID != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: {{pin "actions/checkout"}}
+        with:
+          persist-credentials: false
+          ref: ${{"{{"}} github.head_ref {{"}}"}}
+      - uses: {{.SetupHac}}
+      - uses: {{pin "docker/login-action"}}
+        with:
+          registry: {{.Registry}}
+          username: ${{"{{"}} github.actor {{"}}"}}
+          password: ${{"{{"}} secrets.GITHUB_TOKEN {{"}}"}}
       - id: app-token
-        if: env.HAC_APP_ID != '' && github.event_name == 'pull_request'
         uses: {{pin "actions/create-github-app-token"}}
         with:
           app-id: ${{"{{"}} vars.HAC_APP_ID {{"}}"}}
           private-key: ${{"{{"}} secrets.HAC_APP_PRIVATE_KEY {{"}}"}}
-      - if: steps.app-token.outputs.token != ''
-        uses: {{pin "actions/checkout"}}
-        with:
-          persist-credentials: false
-          ref: ${{"{{"}} github.head_ref {{"}}"}}
-          path: hac-bot
-      - if: steps.app-token.outputs.token != ''
-        env:
+          permission-contents: write
+      - env:
           TOKEN: ${{"{{"}} steps.app-token.outputs.token {{"}}"}}
           BOT: ${{"{{"}} steps.app-token.outputs.app-slug {{"}}"}}[bot]
           HEAD_REF: ${{"{{"}} github.head_ref {{"}}"}}
@@ -156,10 +167,10 @@ jobs:
           REPO: ${{"{{"}} github.repository {{"}}"}}
         run: |
           set -euo pipefail
-          hac -C hac-bot lock --only runtime
-          if git -C hac-bot diff --quiet -- harness.lock; then exit 0; fi
-          git -C hac-bot -c user.name="$BOT" -c user.email="$BOT@users.noreply.github.com" commit -m "hac: lock base image" -- harness.lock
-          git -C hac-bot push "https://x-access-token:${TOKEN}@${SERVER#https://}/${REPO}.git" "HEAD:${HEAD_REF}"
+          hac lock --only runtime
+          if git diff --quiet -- harness.lock; then exit 0; fi
+          git -c user.name="$BOT" -c user.email="$BOT@users.noreply.github.com" commit -m "hac: lock base image" -- harness.lock
+          git push "https://x-access-token:${TOKEN}@${SERVER#https://}/${REPO}.git" "HEAD:${HEAD_REF}"
 {{- end}}
 `))
 

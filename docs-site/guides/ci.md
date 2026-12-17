@@ -22,7 +22,7 @@ runtime:
   image: ghcr.io/acme/app/hac-base   # where CI publishes the image (repository, no tag)
 ```
 
-The build context is the Dockerfile's directory (it cannot be the repository root), filtered by its `.dockerignore`. hac hashes it from the git index, so a Windows checkout with CRLF line endings hashes the same as Linux CI, and builds exactly the files it hashed. The image tag is `ctx-<hash>`.
+The build context is the Dockerfile's directory (it cannot be the repository root), filtered by its `.dockerignore`. hac hashes it from the git index (file names with control characters are refused), so a Windows checkout with CRLF line endings hashes the same as Linux CI, and builds exactly the files it hashed. The image tag is `ctx-<hash>`.
 
 Changing the base image:
 
@@ -36,7 +36,7 @@ A private package on GHCR needs `docker login ghcr.io` with a token that has `re
 
 ### Optional bot
 
-To skip step 3, create a GitHub App with *Contents: read and write* on the repository, then add the repository variable `HAC_APP_ID` and the secret `HAC_APP_PRIVATE_KEY`. The job then runs `hac lock --only runtime` and commits `harness.lock` to the pull request branch. Commits made with the workflow's own `GITHUB_TOKEN` would not re-run the checks, which is why an app is needed. The bot never runs for pull requests from forks.
+To skip step 3, create a GitHub App with *Contents: read and write* on the repository, then add the repository variable `HAC_APP_ID` and the secret `HAC_APP_PRIVATE_KEY`. A separate job, `lock-bot`, then runs after `base-image`: it runs `hac lock --only runtime` and commits `harness.lock` to the pull request branch. The app key never enters the job that builds the pull request's Dockerfile, and the app token it gets can only write repository contents. Commits made with the workflow's own `GITHUB_TOKEN` would not re-run the checks, which is why an app is needed. The bot never runs for pull requests from forks.
 
 ### Attestations
 

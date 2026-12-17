@@ -178,3 +178,48 @@ func TestWorkflowUploadsFullPlan(t *testing.T) {
 		t.Fatalf("workflow:\n%s", raw)
 	}
 }
+
+// The GitHub App key never reaches the job that builds the PR's Dockerfile; the bot runs in
+// its own job after it, with a token limited to contents: write.
+func TestWorkflowBotSeparateJob(t *testing.T) {
+	dir, code, _, e := initCI(t, runtimeYAML)
+	if code != 0 {
+		t.Fatal(e)
+	}
+	raw := readFile(t, filepath.Join(dir, ".github", "workflows", "hac.yml"))
+	var wf struct {
+		Jobs map[string]struct {
+			If          string            `yaml:"if"`
+			Needs       any               `yaml:"needs"`
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Uses string            `yaml:"uses"`
+				With map[string]string `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &wf); err != nil {
+		t.Fatal(err)
+	}
+	build, bot := wf.Jobs["base-image"], wf.Jobs["lock-bot"]
+	for _, s := range build.Steps {
+		if strings.Contains(s.Uses, "create-github-app-token") {
+			t.Error("base-image job creates the app token")
+		}
+	}
+	if bot.Needs != "base-image" || bot.Permissions["packages"] == "write" || bot.Permissions["contents"] != "read" {
+		t.Fatalf("lock-bot job: needs %v permissions %v", bot.Needs, bot.Permissions)
+	}
+	if !strings.Contains(bot.If, "vars.HAC_APP_ID != ''") || !strings.Contains(bot.If, "head.repo.full_name == github.repository") {
+		t.Errorf("lock-bot if: %s", bot.If)
+	}
+	found := false
+	for _, s := range bot.Steps {
+		if strings.Contains(s.Uses, "create-github-app-token") {
+			found = s.With["permission-contents"] == "write"
+		}
+	}
+	if !found {
+		t.Error("app token not scoped to contents: write")
+	}
+}
