@@ -317,6 +317,7 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 	addMCPCommands(root, &dir, d, stdout, stderr)
 	addEgress(root, &dir, d, stdout, stderr)
 	addImport(root, &dir, d, stdout, stderr)
+	addCI(root, &dir, d, stdout, stderr)
 
 	if err := root.Execute(); err != nil {
 		var ee exitError
@@ -459,8 +460,7 @@ func writeRender(out string, files map[string]render.FileSet, snap plan.Snapshot
 }
 
 func initRepo(dir string, stdout io.Writer) error {
-	guard := []map[string]any{{"hooks": []map[string]string{{"type": "command", "command": render.GuardCommand}}}}
-	hooksDoc := render.JSON(map[string]any{"hooks": map[string]any{"SessionStart": guard}})
+	hooksDoc := initGuardDoc()
 	files := map[string][]byte{
 		"harness.yaml":          []byte(initHarness),
 		"harness/rules/.keep":   nil,
