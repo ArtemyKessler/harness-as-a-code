@@ -263,6 +263,7 @@ const runtimeLine = "runtime: { base: ./harness/runtime/Dockerfile, image: ghcr.
 
 func newRuntimeSbx(t *testing.T, built bool, extra string) *sbx {
 	t.Helper()
+	t.Setenv("GITHUB_REPOSITORY", "") // the tests' own CI runner sets it
 	fakeImages = built
 	t.Cleanup(func() { fakeImages = false })
 	return newSbx(t, map[string]string{

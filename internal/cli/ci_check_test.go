@@ -15,6 +15,7 @@ import (
 // ciRepo is a committed, locked repository with a CI-built base image.
 func ciRepo(t *testing.T, extra map[string]string) string {
 	t.Helper()
+	t.Setenv("GITHUB_REPOSITORY", "") // the tests' own CI runner sets it
 	fakeImages = true
 	t.Cleanup(func() { fakeImages = false })
 	files := map[string]string{
