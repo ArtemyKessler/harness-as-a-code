@@ -136,3 +136,45 @@ func TestWorkflowSafety(t *testing.T) {
 		}
 	}
 }
+
+// With --attest, hac ci check runs gh attestation verify, which needs GH_TOKEN on a runner.
+func TestWorkflowAttestCheckHasToken(t *testing.T) {
+	dir, code, _, e := initCI(t, strings.Replace(runtimeYAML, "hac-base }", "hac-base, attest: true }", 1), "--attest")
+	if code != 0 {
+		t.Fatal(e)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, ".github", "workflows", "hac.yml"))
+	var wf struct {
+		Jobs map[string]struct {
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Run string            `yaml:"run"`
+				Env map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	check := wf.Jobs["check"]
+	if check.Permissions["attestations"] != "read" {
+		t.Errorf("check permissions %v", check.Permissions)
+	}
+	for _, s := range check.Steps {
+		if s.Run == "hac ci check" && s.Env["GH_TOKEN"] != "${{ github.token }}" {
+			t.Errorf("hac ci check env %v", s.Env)
+		}
+	}
+}
+
+// The comment is cut to fit GitHub's limit; the artifact must hold the whole report.
+func TestWorkflowUploadsFullPlan(t *testing.T) {
+	dir, code, _, e := initCI(t, planYAML)
+	if code != 0 {
+		t.Fatal(e)
+	}
+	raw := readFile(t, filepath.Join(dir, ".github", "workflows", "hac.yml"))
+	if !strings.Contains(raw, `--full-out "$RUNNER_TEMP/hac-plan-full.md"`) || !strings.Contains(raw, "path: ${{ runner.temp }}/hac-plan-full.md") {
+		t.Fatalf("workflow:\n%s", raw)
+	}
+}

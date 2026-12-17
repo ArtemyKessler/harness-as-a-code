@@ -86,11 +86,24 @@ func TestMarkdownTruncates(t *testing.T) {
 	for i := 0; i < 3000; i++ {
 		cs = append(cs, Change{Kind: "added", Key: "context:" + strings.Repeat("x", 40) + itoa(i)})
 	}
-	out := md(t, cs, meta)
+	m := meta
+	m.Limit = MaxComment
+	out := md(t, cs, m)
 	if len(out) > MaxComment || !strings.Contains(string(out), "truncated, full report in the job artifact") {
 		t.Fatalf("len %d", len(out))
 	}
 	if !strings.HasPrefix(string(out), Marker) {
 		t.Fatal("marker lost")
+	}
+}
+
+func TestMarkdownNoLimitKeepsEverything(t *testing.T) {
+	var cs []Change
+	for i := 0; i < 3000; i++ {
+		cs = append(cs, Change{Kind: "added", Key: "context:" + strings.Repeat("x", 40) + itoa(i)})
+	}
+	out := string(md(t, cs, meta))
+	if len(out) <= MaxComment || strings.Contains(out, "truncated") || !strings.Contains(out, itoa(2999)) {
+		t.Fatalf("len %d", len(out))
 	}
 }

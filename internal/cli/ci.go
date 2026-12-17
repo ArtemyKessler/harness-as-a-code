@@ -113,7 +113,7 @@ func ciCheck(ctx context.Context, dir string, d Deps, stdout, stderr io.Writer) 
 		}
 	}
 	if l != nil && r.Team.Runtime.Base != "" && runtimeOK {
-		vs = append(vs, checkBaseImage(ctx, d, r.Team.Runtime, l.Images["runtime"])...)
+		vs = append(vs, checkBaseImage(ctx, d, dir, r.Team.Runtime, l.Images["runtime"])...)
 	}
 	codeownersHintIfMissing(dir, stdout)
 	if err := report(stdout, vs); err != nil {
@@ -124,7 +124,7 @@ func ciCheck(ctx context.Context, dir string, d Deps, stdout, stderr io.Writer) 
 }
 
 // checkBaseImage verifies the locked base image in the registry (CI design §4.1, item 5).
-func checkBaseImage(ctx context.Context, d Deps, rt spec.Runtime, pin lock.ImagePin) []spec.Violation {
+func checkBaseImage(ctx context.Context, d Deps, dir string, rt spec.Runtime, pin lock.ImagePin) []spec.Violation {
 	var vs []spec.Violation
 	add := func(rule, msg string) { vs = append(vs, spec.Violation{Rule: rule, Path: "runtime.image", Msg: msg}) }
 	tag := lock.BaseTag(pin.Image, pin.Context)
@@ -145,7 +145,7 @@ func checkBaseImage(ctx context.Context, d Deps, rt spec.Runtime, pin lock.Image
 		add("image.tag", err.Error())
 		return vs
 	case info.Digest != pin.Digest:
-		add("image.tag", fmt.Sprintf("%s is %s, harness.lock has %s", tag, info.Digest, pin.Digest))
+		add("image.tag", fmt.Sprintf("%s is %s, harness.lock has %s: the tag was pushed again; if the new image is yours, run hac lock --only runtime --upgrade and commit harness.lock", tag, info.Digest, pin.Digest))
 		return vs
 	}
 	for _, p := range lock.RequiredPlatforms() {
@@ -160,14 +160,32 @@ func checkBaseImage(ctx context.Context, d Deps, rt spec.Runtime, pin lock.Image
 		add("image.repo", fmt.Sprintf("label dev.hac.repo is %q, expected %s", info.Labels["dev.hac.repo"], repo))
 	}
 	if rt.Attest {
-		owner, _ := attest.OwnerOf(rt.Image)
-		if d.Attest == nil {
+		repo := attestRepo(d, dir)
+		switch {
+		case d.Attest == nil:
 			add("image.attest", "attestation check unavailable")
-		} else if err := d.Attest(ctx, pin.Image+"@"+pin.Digest, owner); err != nil {
-			add("image.attest", err.Error())
+		case repo == "":
+			add("image.attest", "cannot tell which repository must sign the attestation: set GITHUB_REPOSITORY or a github.com origin remote")
+		default:
+			if err := d.Attest(ctx, pin.Image+"@"+pin.Digest, repo); err != nil {
+				add("image.attest", err.Error())
+			}
 		}
 	}
 	return vs
+}
+
+// attestRepo is the owner/repo whose hac.yml workflow must sign the base image: the CI's
+// repository, else the github.com origin remote.
+func attestRepo(d Deps, dir string) string {
+	if r := d.env("GITHUB_REPOSITORY"); r != "" {
+		return r
+	}
+	out, err := exec.Command("git", "-C", dir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	return attest.RepoFromRemote(strings.TrimSpace(string(out)))
 }
 
 func codeownersHintIfMissing(dir string, stdout io.Writer) {

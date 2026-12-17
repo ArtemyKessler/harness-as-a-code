@@ -54,6 +54,9 @@ jobs:
 {{- if .Base}}
       packages: read
 {{- end}}
+{{- if .Attest}}
+      attestations: read
+{{- end}}
     steps:
       - uses: {{pin "actions/checkout"}}
         with:
@@ -67,6 +70,10 @@ jobs:
           password: ${{"{{"}} secrets.GITHUB_TOKEN {{"}}"}}
 {{- end}}
       - run: hac ci check
+{{- if .Attest}}
+        env:
+          GH_TOKEN: ${{"{{"}} github.token {{"}}"}}
+{{- end}}
 
   plan:
     if: github.event_name == 'pull_request'
@@ -80,7 +87,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: {{.SetupHac}}
-      - run: hac ci plan --base "origin/$BASE_REF" --out "$RUNNER_TEMP/hac-plan.md"
+      - run: hac ci plan --base "origin/$BASE_REF" --out "$RUNNER_TEMP/hac-plan.md" --full-out "$RUNNER_TEMP/hac-plan-full.md"
         env:
           BASE_REF: ${{"{{"}} github.base_ref {{"}}"}}
       - run: hac ci comment --file "$RUNNER_TEMP/hac-plan.md"
@@ -89,7 +96,7 @@ jobs:
       - uses: {{pin "actions/upload-artifact"}}
         with:
           name: hac-plan
-          path: ${{"{{"}} runner.temp {{"}}"}}/hac-plan.md
+          path: ${{"{{"}} runner.temp {{"}}"}}/hac-plan-full.md
 {{- if .Base}}
 
   base-image:

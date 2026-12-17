@@ -333,9 +333,10 @@ func TestUpBuildUsesTar(t *testing.T) {
 
 func TestUpAttestFailure(t *testing.T) {
 	s := newRuntimeSbx(t, true, ", attest: true")
-	s.deps.Attest = func(_ context.Context, ref, owner string) error {
-		if owner != "acme" || !strings.HasPrefix(ref, "ghcr.io/acme/app/hac-base@sha256:") {
-			t.Errorf("attest %s %s", ref, owner)
+	gitIn(t, s.dir, "remote", "add", "origin", "git@github.com:acme/app.git")
+	s.deps.Attest = func(_ context.Context, ref, repo string) error {
+		if repo != "acme/app" || !strings.HasPrefix(ref, "ghcr.io/acme/app/hac-base@sha256:") {
+			t.Errorf("attest %s %s", ref, repo)
 		}
 		return fmt.Errorf("no attestation")
 	}
@@ -346,10 +347,37 @@ func TestUpAttestFailure(t *testing.T) {
 
 func TestUpAttestNoGHWarns(t *testing.T) {
 	s := newRuntimeSbx(t, true, ", attest: true")
+	gitIn(t, s.dir, "remote", "add", "origin", "https://github.com/acme/app.git")
 	s.deps.Attest = func(context.Context, string, string) error { return attest.ErrNoGH }
 	code, out, e := s.run("up")
 	if code != 0 || !strings.Contains(e, "gh not found, attestation not checked") {
 		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+func TestUpAttestUnavailableWarns(t *testing.T) {
+	s := newRuntimeSbx(t, true, ", attest: true")
+	gitIn(t, s.dir, "remote", "add", "origin", "https://github.com/acme/app.git")
+	s.deps.Attest = func(context.Context, string, string) error {
+		return fmt.Errorf("x: %w: run gh auth login", attest.ErrUnavailable)
+	}
+	if code, out, e := s.run("up"); code != 0 || !strings.Contains(e, "attestation not checked") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+func TestUpAttestNoRepoWarns(t *testing.T) {
+	s := newRuntimeSbx(t, true, ", attest: true")
+	s.deps.Attest = func(context.Context, string, string) error { t.Error("called without a repo"); return nil }
+	if code, out, e := s.run("up"); code != 0 || !strings.Contains(e, "attestation not checked") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }
 

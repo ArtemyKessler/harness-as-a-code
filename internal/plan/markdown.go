@@ -23,6 +23,7 @@ type ReportMeta struct {
 	LockBefore    string
 	LockAfter     string
 	HacVersion    string
+	Limit         int // cut the report to this many bytes (MaxComment for a PR comment); 0 keeps it whole
 }
 
 // attention are change-key prefixes that alter what the agent may reach or run.
@@ -108,9 +109,9 @@ func FormatMarkdown(w io.Writer, changes []Change, s Snapshot, m ReportMeta) err
 	}
 	footer := fmt.Sprintf("\n---\nharness.lock %s → %s · hac %s\n", short(m.LockBefore), short(m.LockAfter), mdEscape(m.HacVersion))
 	body := b.String()
-	if len(body)+len(footer) > MaxComment {
+	if m.Limit > 0 && len(body)+len(footer) > m.Limit {
 		const note = "\n… truncated, full report in the job artifact\n"
-		cut := MaxComment - len(footer) - len(note)
+		cut := m.Limit - len(footer) - len(note)
 		if i := strings.LastIndex(body[:cut], "\n"); i > 0 {
 			cut = i + 1
 		}

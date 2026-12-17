@@ -47,6 +47,14 @@ func TestCIPlanAgainstMergeBase(t *testing.T) {
 	if att < 0 || !strings.Contains(out[att:], "evil.example.com") || strings.Contains(out, "agent:claude-code") {
 		t.Fatalf("report:\n%s", out)
 	}
+	// --full-out writes the untruncated report next to --out
+	short, full := filepath.Join(t.TempDir(), "s.md"), filepath.Join(t.TempDir(), "f.md")
+	if code, _, e := run("-C", dir, "ci", "plan", "--base", "main", "--out", short, "--full-out", full); code != 0 {
+		t.Fatal(e)
+	}
+	if a, b := readFile(t, short), readFile(t, full); a == "" || a != b {
+		t.Fatalf("short %q full %q", a, b)
+	}
 	// json
 	code, out, _ = run("-C", dir, "ci", "plan", "--base", "main", "--format", "json")
 	var v struct {
@@ -107,4 +115,13 @@ func TestCIPlanArchivePathTraversal(t *testing.T) {
 			t.Errorf("%s accepted", h.Name)
 		}
 	}
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

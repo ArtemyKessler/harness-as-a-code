@@ -240,3 +240,16 @@ func tarHeaders(t *testing.T, c *Context) map[string]*tar.Header {
 		out[h.Name] = h
 	}
 }
+
+func TestDirtyIgnoresDockerignored(t *testing.T) {
+	repo := newRepo(t, base)
+	os.WriteFile(filepath.Join(repo, "harness/runtime/data/big.bin"), []byte("changed\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "harness/runtime/data/scratch.tmp"), []byte("x"), 0o644)
+	if d, err := load(t, repo, Index).Dirty(); err != nil || d {
+		t.Fatalf("dockerignored changes made the context dirty: %v %v", d, err)
+	}
+	os.WriteFile(filepath.Join(repo, "harness/runtime/.dockerignore"), []byte("data/\nx\n"), 0o644)
+	if d, _ := load(t, repo, Index).Dirty(); !d {
+		t.Fatal("changed .dockerignore not dirty")
+	}
+}

@@ -19,6 +19,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,6 +31,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: hac ci check
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   plan:
     if: github.event_name == 'pull_request'
@@ -43,7 +46,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ArtemyKessler/harness-as-a-code/setup-hac@v0.2.0
-      - run: hac ci plan --base "origin/$BASE_REF" --out "$RUNNER_TEMP/hac-plan.md"
+      - run: hac ci plan --base "origin/$BASE_REF" --out "$RUNNER_TEMP/hac-plan.md" --full-out "$RUNNER_TEMP/hac-plan-full.md"
         env:
           BASE_REF: ${{ github.base_ref }}
       - run: hac ci comment --file "$RUNNER_TEMP/hac-plan.md"
@@ -52,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hac-plan
-          path: ${{ runner.temp }}/hac-plan.md
+          path: ${{ runner.temp }}/hac-plan-full.md
 
   base-image:
     # a fork PR's token cannot push packages; only this repository's branches build the base image

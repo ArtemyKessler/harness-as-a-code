@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -48,6 +47,7 @@ type Context struct {
 	Src        Source
 	Entries    []Entry // sorted by Path
 	links      map[string]string
+	pm         *patternmatcher.PatternMatcher
 }
 
 var (
@@ -225,18 +225,16 @@ func (c *Context) filter(entries []Entry) ([]Entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s/.dockerignore: %w", c.Dir, err)
 	}
+	c.pm = pm
 	var keep []Entry
 	for _, e := range entries {
-		if e.Path != c.Dockerfile && e.Path != ".dockerignore" {
-			skip, err := pm.MatchesOrParentMatches(e.Path)
-			if err != nil {
-				return nil, err
-			}
-			if skip {
-				continue
-			}
+		skip, err := c.ignored(e.Path)
+		if err != nil {
+			return nil, err
 		}
-		keep = append(keep, e)
+		if !skip {
+			keep = append(keep, e)
+		}
 	}
 	return keep, nil
 }
@@ -250,21 +248,39 @@ func (c *Context) Hash() string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// Dirty reports whether the working tree differs from the index inside the context:
-// modified tracked files or untracked non-ignored files.
-func (c *Context) Dirty() (bool, error) {
-	if _, err := c.git(nil, "diff", "--quiet", "--", c.Dir); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return true, nil
-		}
-		return false, err
+// ignored reports whether .dockerignore excludes p (context-relative); the Dockerfile and
+// .dockerignore always stay.
+func (c *Context) ignored(p string) (bool, error) {
+	if p == c.Dockerfile || p == ".dockerignore" || c.pm == nil {
+		return false, nil
 	}
-	out, err := c.git(nil, "ls-files", "-o", "--exclude-standard", "--", c.Dir)
+	return c.pm.MatchesOrParentMatches(p)
+}
+
+// Dirty reports whether the working tree differs from the index inside the context:
+// modified tracked files or untracked non-ignored files that .dockerignore keeps.
+func (c *Context) Dirty() (bool, error) {
+	changed, err := c.git(nil, "diff", "--name-only", "-z", "--", c.Dir)
 	if err != nil {
 		return false, err
 	}
-	return len(bytes.TrimSpace(out)) > 0, nil
+	untracked, err := c.git(nil, "ls-files", "-o", "--exclude-standard", "-z", "--", c.Dir)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range strings.Split(string(changed)+"\x00"+string(untracked), "\x00") {
+		if p == "" {
+			continue
+		}
+		skip, err := c.ignored(c.rel(p))
+		if err != nil {
+			return false, err
+		}
+		if !skip {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *Context) read(e Entry) ([]byte, error) {

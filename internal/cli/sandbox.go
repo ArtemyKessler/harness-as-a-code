@@ -675,7 +675,7 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		}
 	}
 	if pr.basePull != "" {
-		if err := verifyBaseAttestation(ctx, d, e.Runtime, pr.basePull, stderr); err != nil {
+		if err := verifyBaseAttestation(ctx, d, pr.paths.root, e.Runtime, pr.basePull, stderr); err != nil {
 			return step("base image attestation", err)
 		}
 		if err := dk.Run(ctx, quiet, "pull", pr.basePull); err != nil {
@@ -748,15 +748,23 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 }
 
 // verifyBaseAttestation checks the base image's attestation when runtime.attest is set; a
-// machine without gh gets a warning, not a failure (CI design §5.4).
-func verifyBaseAttestation(ctx context.Context, d Deps, rt spec.Runtime, ref string, stderr io.Writer) error {
+// machine without gh, a login or a known repository gets a warning, not a failure (CI design §5.4).
+func verifyBaseAttestation(ctx context.Context, d Deps, dir string, rt spec.Runtime, ref string, stderr io.Writer) error {
 	if !rt.Attest || d.Attest == nil {
 		return nil
 	}
-	owner, _ := attest.OwnerOf(rt.Image)
-	err := d.Attest(ctx, ref, owner)
-	if errors.Is(err, attest.ErrNoGH) {
+	repo := attestRepo(d, dir)
+	if repo == "" {
+		fmt.Fprintln(stderr, "warning: origin is not a github.com repository, attestation not checked")
+		return nil
+	}
+	err := d.Attest(ctx, ref, repo)
+	switch {
+	case errors.Is(err, attest.ErrNoGH):
 		fmt.Fprintln(stderr, "warning: gh not found, attestation not checked")
+		return nil
+	case errors.Is(err, attest.ErrUnavailable):
+		fmt.Fprintf(stderr, "warning: %v; attestation not checked\n", err)
 		return nil
 	}
 	return err

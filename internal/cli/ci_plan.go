@@ -22,13 +22,22 @@ import (
 )
 
 func addCIPlan(group *cobra.Command, dir *string, d Deps, stdout io.Writer) {
-	var base, format, out string
+	var base, format, out, fullOut string
 	c := &cobra.Command{
 		Use: "plan --base <git-ref>", Short: "Report how this branch changes the agent environment against the merge base", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			var buf bytes.Buffer
-			if err := ciPlan(*dir, d, base, format, &buf); err != nil {
+			if err := ciPlan(*dir, d, base, format, plan.MaxComment, &buf); err != nil {
 				return err
+			}
+			if fullOut != "" {
+				var full bytes.Buffer
+				if err := ciPlan(*dir, d, base, format, 0, &full); err != nil {
+					return err
+				}
+				if err := os.WriteFile(fullOut, full.Bytes(), 0o644); err != nil {
+					return err
+				}
 			}
 			if out == "" {
 				_, err := stdout.Write(buf.Bytes())
@@ -39,7 +48,8 @@ func addCIPlan(group *cobra.Command, dir *string, d Deps, stdout io.Writer) {
 	}
 	c.Flags().StringVar(&base, "base", "", "base branch or commit (e.g. origin/main)")
 	c.Flags().StringVar(&format, "format", "markdown", "markdown or json")
-	c.Flags().StringVar(&out, "out", "", "write the report to this file instead of stdout")
+	c.Flags().StringVar(&out, "out", "", "write the report to this file instead of stdout (cut to fit a PR comment)")
+	c.Flags().StringVar(&fullOut, "full-out", "", "also write the whole, uncut report to this file")
 	_ = c.MarkFlagRequired("base")
 	group.AddCommand(c)
 }
@@ -55,7 +65,7 @@ func ciGit(dir string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-func ciPlan(dir string, d Deps, base, format string, w io.Writer) error {
+func ciPlan(dir string, d Deps, base, format string, limit int, w io.Writer) error {
 	if format != "markdown" && format != "json" {
 		return fmt.Errorf("--format %s: use markdown or json", format)
 	}
@@ -64,7 +74,7 @@ func ciPlan(dir string, d Deps, base, format string, w io.Writer) error {
 		return err
 	}
 	rev := strings.TrimSpace(string(revb))
-	meta := plan.ReportMeta{Base: base, BaseRev: rev, HacVersion: d.HacVersion}
+	meta := plan.ReportMeta{Base: base, BaseRev: rev, HacVersion: d.HacVersion, Limit: limit}
 
 	tmp, err := os.MkdirTemp("", "hac-plan-base-")
 	if err != nil {

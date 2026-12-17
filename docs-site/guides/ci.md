@@ -28,7 +28,9 @@ Changing the base image:
 
 1. Edit the Dockerfile or the files next to it and try it locally: `hac up --build`.
 2. Push the branch and open a pull request. The job `base-image` builds and pushes the new image. `check` fails until `harness.lock` has its digest.
-3. Run `hac lock` (it refuses while the context has uncommitted changes), commit `harness.lock` and push. `check` turns green. Everyone who runs `hac up` after the merge pulls the image by digest instead of building it.
+3. Run `hac lock` (it refuses while files that go into the image have uncommitted changes; files excluded by `.dockerignore` do not count), commit `harness.lock` and push. `check` turns green. Everyone who runs `hac up` after the merge pulls the image by digest instead of building it.
+
+If `check` reports that the `ctx-` tag points to a different digest than `harness.lock`, the tag was pushed again (a rebuild, or two builds of the same context at once). Builds are not bit-for-bit reproducible, so the new image has a new digest. If the push came from your own CI, run `hac lock --only runtime --upgrade`, commit `harness.lock` and push; otherwise find out who pushed the tag first.
 
 A private package on GHCR needs `docker login ghcr.io` with a token that has `read:packages` on every developer machine, or the package's visibility set to *internal* or *public*.
 
@@ -38,7 +40,7 @@ To skip step 3, create a GitHub App with *Contents: read and write* on the repos
 
 ### Attestations
 
-With `runtime.attest: true` (and `hac init --ci --attest`) the job also creates a GitHub artifact attestation, and `hac ci check` and `hac up` verify it with the `gh` CLI. GitHub offers attestations for public repositories and, for private ones, on GitHub Enterprise Cloud only. Without them the image is still tied to its context by its labels and by the digest in `harness.lock`, which changes only through a reviewed pull request.
+With `runtime.attest: true` (and `hac init --ci --attest`) the job also creates a GitHub artifact attestation, and `hac ci check` and `hac up` verify it with the `gh` CLI. The attestation must be signed by this repository's `.github/workflows/hac.yml` (the repository comes from `GITHUB_REPOSITORY` in CI and from the `origin` remote locally). In CI the check step gets `GH_TOKEN` from the generated workflow. On a developer machine without `gh`, without a `gh auth login`, or with an `origin` that is not on github.com, `hac up` prints a warning and goes on; `hac ci check` fails. GitHub offers attestations for public repositories and, for private ones, on GitHub Enterprise Cloud only. Without them the image is still tied to its context by its labels and by the digest in `harness.lock`, which changes only through a reviewed pull request.
 
 ## What the workflow never does
 

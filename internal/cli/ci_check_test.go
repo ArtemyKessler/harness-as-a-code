@@ -97,8 +97,16 @@ func TestCICheckTagMismatch(t *testing.T) {
 		p.Digest = "sha256:" + strings.Repeat("c", 64)
 		l.Images["runtime"] = p
 	})
-	if code, out, _ := run("-C", dir, "ci", "check"); code != 1 || !strings.Contains(out, "image.tag") {
+	code, out, _ := run("-C", dir, "ci", "check")
+	if code != 1 || !strings.Contains(out, "image.tag") || !strings.Contains(out, "hac lock --only runtime --upgrade") {
 		t.Fatalf("%d %s", code, out)
+	}
+	// the recovery the message names works
+	if code, out, e := run("-C", dir, "lock", "--only", "runtime", "--upgrade"); code != 0 {
+		t.Fatalf("lock %d %s %s", code, out, e)
+	}
+	if code, out, _ := run("-C", dir, "ci", "check"); code != 0 {
+		t.Fatalf("after relock %d %s", code, out)
 	}
 }
 
@@ -142,9 +150,24 @@ func TestCICheckRepoLabel(t *testing.T) {
 
 func TestCICheckAttest(t *testing.T) {
 	dir := ciRepo(t, map[string]string{"harness.yaml": strings.Replace(runtimeYAML, "hac-base }", "hac-base, attest: true }", 1)})
+	gitIn(t, dir, "remote", "add", "origin", "https://github.com/acme/app.git")
 	d := fakeDeps()
-	d.Attest = func(context.Context, string, string) error { return os.ErrPermission }
+	d.Attest = func(_ context.Context, _, repo string) error {
+		if repo != "acme/app" {
+			t.Errorf("repo %q", repo)
+		}
+		return os.ErrPermission
+	}
 	if code, out, _ := runD(d, "-C", dir, "ci", "check"); code != 1 || !strings.Contains(out, "image.attest") {
+		t.Fatalf("%d %s", code, out)
+	}
+}
+
+func TestCICheckAttestNoRepo(t *testing.T) {
+	dir := ciRepo(t, map[string]string{"harness.yaml": strings.Replace(runtimeYAML, "hac-base }", "hac-base, attest: true }", 1)})
+	d := fakeDeps()
+	d.Attest = func(context.Context, string, string) error { t.Error("called without a repo"); return nil }
+	if code, out, _ := runD(d, "-C", dir, "ci", "check"); code != 1 || !strings.Contains(out, "GITHUB_REPOSITORY") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
