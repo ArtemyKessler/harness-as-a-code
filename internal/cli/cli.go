@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ArtemyKessler/harness-as-a-code/internal/attest"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/basectx"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/docker"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/importer"
@@ -73,6 +74,8 @@ type Deps struct {
 	GOOS    string
 	// ImportRegistry answers package versions for hac import (nil: offline).
 	ImportRegistry importer.Registry
+	// Attest verifies a base image's attestation (attest.Verify).
+	Attest func(ctx context.Context, ref, owner string) error
 }
 
 // Run executes hac with real resolvers and returns the process exit code.
@@ -92,7 +95,7 @@ func DefaultDeps() Deps {
 		userCache = os.TempDir()
 	}
 	return Deps{
-		Resolvers: resolvers.Default(), HacVersion: version.Version,
+		Resolvers: resolvers.Default(), HacVersion: version.Version, Attest: attest.Verify,
 		Docker: docker.Exec(), Home: home, CacheHome: cacheHome, GitCache: filepath.Join(userCache, "hac", "git"),
 		UID: os.Getuid(), GID: os.Getgid(), Rand: rand.Reader, Now: time.Now, Getenv: os.Getenv,
 		GitIdentity: hostGitIdentity, Stdin: os.Stdin, TTY: isTerminal(os.Stdin),

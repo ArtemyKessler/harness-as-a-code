@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -8,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/attest"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,16 +259,97 @@ func TestUpRefusesStaleLock(t *testing.T) {
 	}
 }
 
-func TestUpRuntimeBaseNeedsBuild(t *testing.T) {
-	s := newSbx(t, map[string]string{
-		"harness.yaml":       sandboxYAML + "runtime: { base: ./harness/Dockerfile, image: ghcr.io/acme/app/hac-base }\n",
-		"harness/Dockerfile": "FROM debian\n",
+const runtimeLine = "runtime: { base: ./harness/runtime/Dockerfile, image: ghcr.io/acme/app/hac-base }\n"
+
+func newRuntimeSbx(t *testing.T, built bool, extra string) *sbx {
+	t.Helper()
+	fakeImages = built
+	t.Cleanup(func() { fakeImages = false })
+	return newSbx(t, map[string]string{
+		"harness.yaml":               sandboxYAML + strings.Replace(runtimeLine, " }", extra+" }", 1),
+		"harness/runtime/Dockerfile": "FROM debian\nCOPY a.sh /opt/\n",
+		"harness/runtime/a.sh":       "echo a\n",
 	})
-	if code, out, _ := s.run("up"); code != 1 || !strings.Contains(out, "hac up --build") {
+}
+
+func TestUpPullsBaseByDigest(t *testing.T) {
+	s := newRuntimeSbx(t, true, "")
+	if code, out, e := s.run("up"); code != 0 {
+		t.Fatalf("up: %s %s", out, e)
+	}
+	ref := "ghcr.io/acme/app/hac-base@sha256:" + strings.Repeat("b", 64)
+	if !s.dock.called("pull "+ref) || s.dock.called("build -f") {
+		t.Fatalf("calls %v", s.dock.calls)
+	}
+	df, _ := os.ReadFile(filepath.Join(s.dir, ".hac", "build", "agent.Dockerfile"))
+	if !strings.Contains(string(df), "FROM "+ref) {
+		t.Fatalf("agent Dockerfile:\n%s", df)
+	}
+}
+
+func TestUpNoDigestRefuses(t *testing.T) {
+	s := newRuntimeSbx(t, false, "")
+	code, out, _ := s.run("up")
+	if code != 1 || !strings.Contains(out, "not in harness.lock yet") || !strings.Contains(out, "hac up --build") {
 		t.Fatalf("code %d: %s", code, out)
 	}
-	if code, _, e := s.run("up", "--build"); code != 0 || !s.dock.called("build -f "+filepath.Join(s.absDir(), "harness", "Dockerfile")) {
-		t.Fatalf("--build: %d %s\n%v", code, e, s.dock.calls)
+}
+
+func TestUpBuildUsesTar(t *testing.T) {
+	s := newRuntimeSbx(t, false, "")
+	var stdin []byte
+	s.dock.runIO = func(cmd string, st docker.IO) (bool, error) {
+		if strings.HasPrefix(cmd, "build ") && st.Stdin != nil {
+			stdin, _ = io.ReadAll(st.Stdin)
+		}
+		return false, nil
+	}
+	os.WriteFile(filepath.Join(s.dir, "harness/runtime/b.sh"), []byte("new"), 0o644) // uncommitted experiment
+	if code, out, e := s.run("up", "--build"); code != 0 {
+		t.Fatalf("up --build: %s %s", out, e)
+	}
+	var build string
+	for _, c := range s.dock.calls {
+		if strings.HasPrefix(c, "build ") {
+			build = c
+		}
+	}
+	if !strings.HasPrefix(build, "build -f Dockerfile -t hac-base-") || !strings.HasSuffix(build, " -") {
+		t.Fatalf("build call %q", build)
+	}
+	names := map[string]bool{}
+	tr := tar.NewReader(bytes.NewReader(stdin))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		names[h.Name] = true
+	}
+	if !names["Dockerfile"] || !names["a.sh"] || !names["b.sh"] {
+		t.Fatalf("tar entries %v", names)
+	}
+}
+
+func TestUpAttestFailure(t *testing.T) {
+	s := newRuntimeSbx(t, true, ", attest: true")
+	s.deps.Attest = func(_ context.Context, ref, owner string) error {
+		if owner != "acme" || !strings.HasPrefix(ref, "ghcr.io/acme/app/hac-base@sha256:") {
+			t.Errorf("attest %s %s", ref, owner)
+		}
+		return fmt.Errorf("no attestation")
+	}
+	if code, out, e := s.run("up"); code == 0 || !strings.Contains(out+e, "no attestation") {
+		t.Fatalf("code %d: %s %s", code, out, e)
+	}
+}
+
+func TestUpAttestNoGHWarns(t *testing.T) {
+	s := newRuntimeSbx(t, true, ", attest: true")
+	s.deps.Attest = func(context.Context, string, string) error { return attest.ErrNoGH }
+	code, out, e := s.run("up")
+	if code != 0 || !strings.Contains(e, "gh not found, attestation not checked") {
+		t.Fatalf("code %d: %s %s", code, out, e)
 	}
 }
 

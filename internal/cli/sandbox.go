@@ -10,6 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/attest"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/basectx"
 	"io"
 	"io/fs"
 	"os"
@@ -115,8 +117,9 @@ type prepared struct {
 	snapshot   plan.Snapshot
 	components []sandbox.Component
 	localBuild bool
-	baseDF     string // runtime.base Dockerfile (repo path) when built locally
+	baseCtx    *basectx.Context // runtime.base context (worktree) when built locally
 	baseTag    string
+	basePull   string            // runtime base image@digest from harness.lock (CI-built)
 	images     map[string]string // mcp name → pulled image ref (image MCPs)
 	git        sandbox.GitLayout
 }
@@ -147,6 +150,13 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 		return nil, err
 	}
 	lvs, _ := lock.Verify(r, fsys, l, d.HacVersion)
+	rvs, _ := verifyRuntime(dir, r, l)
+	for _, v := range rvs {
+		// someone changing the base image builds it locally before CI and hac lock catch up
+		if !(o.build && v.Rule == "lock.hash-mismatch") {
+			lvs = append(lvs, v)
+		}
+	}
 	if err := report(stdout, lvs); err != nil {
 		return nil, err
 	}
@@ -159,17 +169,23 @@ func prepare(dir string, d Deps, o upOpts, stdout io.Writer, imageCmd func(ref s
 
 	base := sandbox.DefaultBase
 	if rb := e.Runtime.Base; rb != "" {
-		if !o.build {
-			return nil, violation(stdout, "runtime.local-build", "runtime.base",
-				"runtime image is built by CI (plan 6); run hac up --build to build it locally")
+		if o.build {
+			c, err := basectx.Load(p.root, path.Clean(rb), basectx.WorkTree)
+			if err != nil {
+				return nil, fmt.Errorf("runtime.base: %w", err)
+			}
+			pr.localBuild, pr.baseCtx = true, c
+			pr.baseTag = sandbox.ImageTag("hac-base-"+p.project, []byte(c.Hash()))
+			base = pr.baseTag
+		} else {
+			pin := l.Images["runtime"]
+			if pin.Digest == "" {
+				return nil, violation(stdout, "runtime.local-build", "runtime.base",
+					"base image for this build context is not in harness.lock yet: wait for CI (job base-image) and run hac lock, or use hac up --build")
+			}
+			pr.basePull = pin.Image + "@" + pin.Digest
+			base = pr.basePull
 		}
-		df, err := fs.ReadFile(fsys, path.Clean(rb))
-		if err != nil {
-			return nil, err
-		}
-		pr.localBuild, pr.baseDF = true, path.Clean(rb)
-		pr.baseTag = sandbox.ImageTag("hac-base-"+p.project, df)
-		base = pr.baseTag
 	}
 
 	// protected paths and git
@@ -648,9 +664,26 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 
 	// docker
 	if pr.localBuild {
-		df := filepath.Join(p.root, filepath.FromSlash(pr.baseDF))
-		if err := dk.Run(ctx, quiet, "build", "-f", df, "-t", pr.baseTag, filepath.Dir(df)); err != nil {
+		pipeR, pipeW := io.Pipe()
+		go func() { pipeW.CloseWithError(pr.baseCtx.WriteTar(pipeW)) }()
+		in := quiet
+		in.Stdin = pipeR
+		err := dk.Run(ctx, in, "build", "-f", pr.baseCtx.Dockerfile, "-t", pr.baseTag, "-")
+		pipeR.Close()
+		if err != nil {
 			return step("build base", err)
+		}
+	}
+	if pr.basePull != "" {
+		if err := verifyBaseAttestation(ctx, d, e.Runtime, pr.basePull, stderr); err != nil {
+			return step("base image attestation", err)
+		}
+		if err := dk.Run(ctx, quiet, "pull", pr.basePull); err != nil {
+			msg := err.Error()
+			if strings.Contains(msg, "unauthorized") || strings.Contains(msg, "denied") {
+				err = fmt.Errorf("%w (docker login %s with a token that has read:packages)", err, strings.SplitN(pr.basePull, "/", 2)[0])
+			}
+			return step("pull base", err)
 		}
 	}
 	if err := dk.Run(ctx, quiet, "pull", sandbox.EnvoyImage); err != nil {
@@ -712,6 +745,21 @@ func up(ctx context.Context, dir string, d Deps, o upOpts, stdout, stderr io.Wri
 		fmt.Fprintln(stdout, "  runtime  local-build (not the CI image)")
 	}
 	return nil
+}
+
+// verifyBaseAttestation checks the base image's attestation when runtime.attest is set; a
+// machine without gh gets a warning, not a failure (CI design §5.4).
+func verifyBaseAttestation(ctx context.Context, d Deps, rt spec.Runtime, ref string, stderr io.Writer) error {
+	if !rt.Attest || d.Attest == nil {
+		return nil
+	}
+	owner, _ := attest.OwnerOf(rt.Image)
+	err := d.Attest(ctx, ref, owner)
+	if errors.Is(err, attest.ErrNoGH) {
+		fmt.Fprintln(stderr, "warning: gh not found, attestation not checked")
+		return nil
+	}
+	return err
 }
 
 // seedMount is where clone-init sees the staged seed sources.

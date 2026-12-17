@@ -41,6 +41,15 @@ func fakeDeps() Deps {
 		},
 		Digest: func(string) (string, error) { return "sha256:" + strings.Repeat("a", 64), nil },
 		Git:    func(string, string) (string, string, error) { return "", "", fmt.Errorf("no git in tests") },
+		// Image answers every ctx-<hex> tag with a matching two-platform image when fakeImages is set.
+		Image: func(ref string) (lock.ImageInfo, error) {
+			_, tag, _ := strings.Cut(ref[strings.LastIndex(ref, "/"):], ":")
+			if !fakeImages || !strings.HasPrefix(tag, "ctx-") {
+				return lock.ImageInfo{}, lock.ErrImageNotFound
+			}
+			return lock.ImageInfo{Digest: "sha256:" + strings.Repeat("b", 64), Platforms: lock.BasePlatforms,
+				Labels: map[string]string{lock.ContextLabel: "sha256:" + strings.TrimPrefix(tag, "ctx-")}}, nil
+		},
 		Package: func(p spec.Package) (string, map[string][]byte, error) {
 			return "1.4.2", map[string][]byte{"package.json": []byte("{}\n"), "package-lock.json": []byte("{\"lockfileVersion\":3}\n")}, nil
 		},
@@ -48,6 +57,9 @@ func fakeDeps() Deps {
 }
 
 var failVersions bool
+
+// fakeImages makes the fake registry answer base-image tags.
+var fakeImages bool
 
 func run(args ...string) (int, string, string) {
 	var o, e bytes.Buffer
