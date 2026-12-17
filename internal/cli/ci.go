@@ -42,6 +42,7 @@ func addCI(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Writer) {
 		Use: "check", Short: "Fail on anything a harness PR must not merge with", Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return ciCheck(c.Context(), *dir, d, stdout, stderr) },
 	})
+	addCIPlan(group, dir, d, stdout)
 }
 
 func ciCheck(ctx context.Context, dir string, d Deps, stdout, stderr io.Writer) error {

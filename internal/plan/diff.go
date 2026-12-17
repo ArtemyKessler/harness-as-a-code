@@ -104,3 +104,20 @@ func FormatJSON(w io.Writer, changes []Change, s Snapshot) error {
 	_, err = w.Write(append(b, '\n'))
 	return err
 }
+
+// FormatJSONWithBase is FormatJSON plus the base the snapshot was compared with (hac ci plan).
+func FormatJSONWithBase(w io.Writer, changes []Change, s Snapshot, base string) error {
+	if changes == nil {
+		changes = []Change{}
+	}
+	b, err := json.MarshalIndent(struct {
+		Base     string   `json:"base"`
+		Changes  []Change `json:"changes"`
+		Snapshot Snapshot `json:"snapshot"`
+	}{base, changes, s}, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}

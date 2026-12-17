@@ -156,4 +156,3 @@ func TestCICheckCodeownersHint(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 }
-
