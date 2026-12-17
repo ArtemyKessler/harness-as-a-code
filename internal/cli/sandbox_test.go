@@ -251,7 +251,7 @@ func TestUpRefusesStaleLock(t *testing.T) {
 
 func TestUpRuntimeBaseNeedsBuild(t *testing.T) {
 	s := newSbx(t, map[string]string{
-		"harness.yaml":       sandboxYAML + "runtime: { base: ./harness/Dockerfile }\n",
+		"harness.yaml":       sandboxYAML + "runtime: { base: ./harness/Dockerfile, image: ghcr.io/acme/app/hac-base }\n",
 		"harness/Dockerfile": "FROM debian\n",
 	})
 	if code, out, _ := s.run("up"); code != 1 || !strings.Contains(out, "hac up --build") {

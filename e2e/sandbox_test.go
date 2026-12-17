@@ -151,7 +151,7 @@ exec:
 	var dockerConfig string
 	if ca := os.Getenv("HAC_E2E_PROXY_CA"); ca != "" {
 		s.prepared = true
-		harness += "runtime: { base: ./harness/e2e/base.Dockerfile }\n"
+		harness += "runtime: { base: ./harness/e2e/base.Dockerfile, image: ghcr.io/acme/e2e/hac-base }\n"
 		if err := os.MkdirAll(filepath.Join(s.repo, "harness", "e2e"), 0o755); err != nil {
 			return s, err
 		}
