@@ -15,7 +15,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ArtemyKessler/harness-as-a-code/internal/attest"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/ghci"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/lock"
+	"github.com/ArtemyKessler/harness-as-a-code/internal/plan"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/render"
 	"github.com/ArtemyKessler/harness-as-a-code/internal/spec"
 )
@@ -43,6 +45,14 @@ func addCI(root *cobra.Command, dir *string, d Deps, stdout, stderr io.Writer) {
 		RunE: func(c *cobra.Command, _ []string) error { return ciCheck(c.Context(), *dir, d, stdout, stderr) },
 	})
 	addCIPlan(group, dir, d, stdout)
+	var file string
+	cc := &cobra.Command{
+		Use: "comment --file <plan.md>", Short: "Post or update the plan comment on the pull request (GitHub Actions)", Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error { return ciComment(c.Context(), d, file, stdout, stderr) },
+	}
+	cc.Flags().StringVar(&file, "file", "", "report written by hac ci plan")
+	_ = cc.MarkFlagRequired("file")
+	group.AddCommand(cc)
 }
 
 func ciCheck(ctx context.Context, dir string, d Deps, stdout, stderr io.Writer) error {
@@ -153,4 +163,37 @@ func codeownersHintIfMissing(dir string, stdout io.Writer) {
 		}
 	}
 	fmt.Fprint(stdout, "hint: CODEOWNERS does not cover the harness. "+codeownersHint)
+}
+
+func ciComment(ctx context.Context, d Deps, file string, stdout, stderr io.Writer) error {
+	body, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if p := d.env("GITHUB_STEP_SUMMARY"); p != "" {
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(append(body, '\n'))
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	c, pr, err := ghci.FromEnv(d.env)
+	if err != nil {
+		return err
+	}
+	if pr == 0 {
+		fmt.Fprintln(stdout, "hac: not a pull request; the report is in the job summary")
+		return nil
+	}
+	create := !bytes.Contains(body, []byte(plan.NoChangesLine))
+	err = c.UpsertComment(ctx, pr, plan.Marker, string(body), create)
+	if errors.Is(err, ghci.ErrForbidden) {
+		fmt.Fprintln(stderr, "hac: cannot comment (read-only token, e.g. a fork PR); the report is in the job summary")
+		return nil
+	}
+	return err
 }

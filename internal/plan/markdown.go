@@ -10,6 +10,9 @@ import (
 // Marker is the first line of the plan comment; hac ci comment finds its own comment by it.
 const Marker = "<!-- hac-plan -->"
 
+// NoChangesLine is the report's text when the environment does not change.
+const NoChangesLine = "The agent environment does not change."
+
 // MaxComment caps the report below GitHub's 65 536-character comment limit.
 const MaxComment = 60000
 
@@ -72,7 +75,7 @@ func FormatMarkdown(w io.Writer, changes []Change, s Snapshot, m ReportMeta) err
 		}
 	}
 	if len(changes) == 0 {
-		b.WriteString("The agent environment does not change.\n\n")
+		b.WriteString(NoChangesLine + "\n\n")
 	}
 	if len(att) > 0 {
 		b.WriteString("#### Needs attention\n\n")
