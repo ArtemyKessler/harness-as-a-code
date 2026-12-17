@@ -288,10 +288,20 @@ func RunWith(args []string, stdout, stderr io.Writer, d Deps) int {
 		},
 	})
 
-	root.AddCommand(&cobra.Command{
+	var withCI, attestCI, forceCI bool
+	initCmd := &cobra.Command{
 		Use: "init", Short: "Create a starter harness in this repository",
-		RunE: func(*cobra.Command, []string) error { return initRepo(dir, stdout) },
-	})
+		RunE: func(*cobra.Command, []string) error {
+			if withCI {
+				return writeCIWorkflow(dir, d, attestCI, forceCI, stdout, stderr)
+			}
+			return initRepo(dir, stdout)
+		},
+	}
+	initCmd.Flags().BoolVar(&withCI, "ci", false, "write only the GitHub Actions workflow "+workflowPath)
+	initCmd.Flags().BoolVar(&attestCI, "attest", false, "with --ci: attest the base image (public repos or GitHub Enterprise Cloud)")
+	initCmd.Flags().BoolVar(&forceCI, "force", false, "with --ci: overwrite an existing workflow")
+	root.AddCommand(initCmd)
 
 	var o upOpts
 	upCmd := &cobra.Command{

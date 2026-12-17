@@ -12,7 +12,8 @@ agents:
   codex:       { version: "0.x" }
 
 runtime:
-  base: ./harness/Dockerfile           # agent image base; built with hac up --build
+  base: ./harness/runtime/Dockerfile   # agent image base, built by CI
+  image: ghcr.io/acme/app/hac-base     # where CI publishes it
 
 instructions:
   - ./AGENTS.md
@@ -54,7 +55,9 @@ workspace:
 |---|---|---|
 | `version` | both | Format version, `1`. |
 | `agents.<agent>.version` | team | `claude-code` and/or `codex`, with a version range. `hac lock` pins the exact version. |
-| `runtime.base` | team | Dockerfile of the agent image base (e.g. `./harness/Dockerfile`); its hash is pinned in the lock. For now it is built locally with `hac up --build`; building it in CI and pinning the digest is planned. Without it, a pinned `node:22-bookworm-slim` is used. The base must be Debian or Ubuntu with node ≥ 20 and npm; if it already has `sshd`, `git`, `curl`, `bash` and `ca-certificates`, apt is not used. |
+| `runtime.base` | team | Dockerfile of the agent image base (e.g. `./harness/runtime/Dockerfile`). Its directory is the build context (not the repository root); the context hash and the CI-built digest are pinned in the lock. `hac up` pulls it by digest, `hac up --build` builds it locally. See [CI](../guides/ci.md). Without it, a pinned `node:22-bookworm-slim` is used. The base must be Debian or Ubuntu with node ≥ 20 and npm; if it already has `sshd`, `git`, `curl`, `bash` and `ca-certificates`, apt is not used. |
+| `runtime.image` | team | Registry repository (no tag) CI publishes the base image to; required with `runtime.base`. |
+| `runtime.attest` | team | `true`: verify GitHub artifact attestations of the base image (`ghcr.io` images; public repositories or GitHub Enterprise Cloud). |
 | `runtime.backend` | team | `compose` (the only backend so far). |
 | `instructions` | both | Markdown files or globs given to both agents as instructions. |
 | `skills` | both | Skill directories (globs) or `git+https://…@<ref>` sources; git skills are pinned to a commit and content hash. |

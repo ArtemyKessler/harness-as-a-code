@@ -241,7 +241,7 @@ func ciBuildBase(ctx context.Context, dir string, d Deps, platforms string, push
 			return err
 		}
 		defer f.Close()
-		_, err = fmt.Fprintf(f, "digest=%s\nimage=%s\n", digest, tag)
+		_, err = fmt.Fprintf(f, "digest=%s\nimage=%s\nname=%s\n", digest, tag, rt.Image)
 		return err
 	}
 	if d.Resolvers.Image != nil {

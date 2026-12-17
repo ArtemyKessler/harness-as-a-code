@@ -93,7 +93,7 @@ func TestBuildBaseOutputs(t *testing.T) {
 		t.Fatalf("%d %s %s", code, out, e)
 	}
 	b, _ := os.ReadFile(env["GITHUB_OUTPUT"])
-	if !strings.Contains(string(b), "digest=sha256:"+strings.Repeat("b", 64)) || !strings.Contains(string(b), "image=ghcr.io/acme/app/hac-base:ctx-") {
+	if !strings.Contains(string(b), "digest=sha256:"+strings.Repeat("b", 64)) || !strings.Contains(string(b), "image=ghcr.io/acme/app/hac-base:ctx-") || !strings.Contains(string(b), "name=ghcr.io/acme/app/hac-base\n") {
 		t.Fatalf("outputs %q", b)
 	}
 }

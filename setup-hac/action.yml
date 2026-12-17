@@ -1,0 +1,64 @@
+# Installs the hac release pinned in harness.lock, checked against the release's SHA256SUMS.
+name: setup-hac
+description: Install the hac version recorded in harness.lock (Harness as Code)
+inputs:
+  version:
+    description: "hac release tag to install (default: the version in harness.lock)"
+    required: false
+    default: ""
+  lock:
+    description: path of harness.lock
+    required: false
+    default: harness.lock
+runs:
+  using: composite
+  steps:
+    - id: v
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        LOCK: ${{ inputs.lock }}
+      run: |
+        set -euo pipefail
+        v="$INPUT_VERSION"
+        if [ -z "$v" ]; then
+          [ -f "$LOCK" ] || { echo "::error::$LOCK not found: run hac lock, or set the version input"; exit 1; }
+          v="$(jq -r .hac "$LOCK")"
+        fi
+        case "$v" in
+          v[0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "::error::hac version '$v' is not a release tag (a dev build wrote $LOCK?)"; exit 1 ;;
+        esac
+        case "$(uname -m)" in
+          x86_64) a=amd64 ;;
+          aarch64 | arm64) a=arm64 ;;
+          *) echo "::error::unsupported runner architecture $(uname -m)"; exit 1 ;;
+        esac
+        echo "version=$v" >> "$GITHUB_OUTPUT"
+        echo "arch=$a" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/hac/bin
+        key: hac-${{ steps.v.outputs.version }}-linux-${{ steps.v.outputs.arch }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        V: ${{ steps.v.outputs.version }}
+        A: ${{ steps.v.outputs.arch }}
+      run: |
+        set -euo pipefail
+        d="$RUNNER_TEMP/hac/bin"
+        mkdir -p "$d"
+        cd "$d"
+        base="https://github.com/ArtemyKessler/harness-as-a-code/releases/download/$V"
+        curl -fsSL --proto '=https' --tlsv1.2 -o "hac-linux-$A" "$base/hac-linux-$A"
+        curl -fsSL --proto '=https' --tlsv1.2 -o SHA256SUMS "$base/SHA256SUMS"
+        grep " hac-linux-$A\$" SHA256SUMS | sha256sum -c -
+        mv "hac-linux-$A" hac
+        chmod 0755 hac
+        rm SHA256SUMS
+    - shell: bash
+      run: |
+        echo "$RUNNER_TEMP/hac/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/hac/bin/hac" version
