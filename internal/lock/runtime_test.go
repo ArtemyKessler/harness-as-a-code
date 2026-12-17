@@ -146,3 +146,16 @@ func TestCheckImage(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestRuntimeNoAccessWarns(t *testing.T) {
+	f := newFakes()
+	res := f.resolvers()
+	res.Image = func(string) (ImageInfo, error) { return ImageInfo{}, ErrImageNoAccess }
+	fsys := fixture(t)
+	var warns []string
+	l, _, err := Generate(resolved(t, fsys), fsys, nil, res, Options{HacVersion: "v0.1.0",
+		Runtime: &RuntimeInput{Context: ctxA}, Warn: func(s string) { warns = append(warns, s) }})
+	if err != nil || l.Images["runtime"].Digest != "" || !strings.Contains(strings.Join(warns, "\n"), "docker login ghcr.io") {
+		t.Fatalf("err %v warns %v", err, warns)
+	}
+}

@@ -26,6 +26,9 @@ type ImageInfo struct {
 var (
 	ErrImageNotFound = errors.New("image not found")
 	ErrImageMismatch = errors.New("image does not match the build context")
+	// ErrImageNoAccess: the registry refused to read the tag (GHCR answers so for a package that
+	// does not exist yet, too).
+	ErrImageNoAccess = errors.New("registry refused access")
 )
 
 // BasePlatforms must all be present in the base image index (CI design §5.3).
@@ -42,7 +45,7 @@ func BaseTag(image, context string) string {
 // CheckImage accepts info only when it carries every base platform and the context label.
 func CheckImage(info ImageInfo, context string) error {
 	var miss []string
-	for _, p := range requiredPlatforms() {
+	for _, p := range RequiredPlatforms() {
 		if !slices.Contains(info.Platforms, p) {
 			miss = append(miss, "platform "+p)
 		}
@@ -79,6 +82,9 @@ func pinRuntime(rt spec.Runtime, prev *Lock, res Resolvers, opt Options) (ImageP
 	switch {
 	case errors.Is(err, ErrImageNotFound):
 		opt.Warn(notBuilt(tag))
+	case errors.Is(err, ErrImageNoAccess):
+		opt.Warn(fmt.Sprintf("cannot read %s: not built yet, or no access (docker login %s with a token that can read packages)",
+			tag, strings.SplitN(rt.Image, "/", 2)[0]))
 	case err != nil:
 		return ImagePin{}, fmt.Errorf("runtime.image %s: %w", tag, err)
 	default:

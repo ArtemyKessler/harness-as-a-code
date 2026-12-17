@@ -148,7 +148,7 @@ func checkBaseImage(ctx context.Context, d Deps, rt spec.Runtime, pin lock.Image
 		add("image.tag", fmt.Sprintf("%s is %s, harness.lock has %s", tag, info.Digest, pin.Digest))
 		return vs
 	}
-	for _, p := range lock.BasePlatforms {
+	for _, p := range lock.RequiredPlatforms() {
 		if !slices.Contains(info.Platforms, p) {
 			add("image.platform", "the base image has no "+p+" image")
 		}
@@ -248,7 +248,7 @@ func ciBuildBase(ctx context.Context, dir string, d Deps, platforms string, push
 		if info, err := d.Resolvers.Image(tag); err == nil && lock.CheckImage(info, hash) == nil {
 			fmt.Fprintf(stdout, "base image ctx-%s already built (%s)\n", strings.TrimPrefix(hash, "sha256:")[:8], info.Digest)
 			return output(info.Digest)
-		} else if err != nil && !errors.Is(err, lock.ErrImageNotFound) {
+		} else if err != nil && !errors.Is(err, lock.ErrImageNotFound) && !errors.Is(err, lock.ErrImageNoAccess) {
 			return err
 		}
 	}

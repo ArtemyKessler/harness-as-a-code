@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// requiredPlatforms can be narrowed in e2e binaries, where QEMU is unavailable.
-func requiredPlatforms() []string {
+// RequiredPlatforms can be narrowed in e2e binaries, where QEMU is unavailable.
+func RequiredPlatforms() []string {
 	if p := os.Getenv("HAC_TEST_PLATFORMS"); p != "" {
 		return strings.Split(p, ",")
 	}

@@ -2,4 +2,5 @@
 
 package lock
 
-func requiredPlatforms() []string { return BasePlatforms }
+// RequiredPlatforms are the platforms a base image must have.
+func RequiredPlatforms() []string { return BasePlatforms }

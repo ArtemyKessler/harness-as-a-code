@@ -30,6 +30,9 @@ func ImageInfo() func(ref string) (lock.ImageInfo, error) {
 			if errors.As(err, &te) && te.StatusCode == http.StatusNotFound {
 				return lock.ImageInfo{}, fmt.Errorf("%s: %w", ref, lock.ErrImageNotFound)
 			}
+			if errors.As(err, &te) && (te.StatusCode == http.StatusUnauthorized || te.StatusCode == http.StatusForbidden) {
+				return lock.ImageInfo{}, fmt.Errorf("%s: %w: %v", ref, lock.ErrImageNoAccess, err)
+			}
 			return lock.ImageInfo{}, err
 		}
 		info := lock.ImageInfo{Digest: desc.Digest.String()}

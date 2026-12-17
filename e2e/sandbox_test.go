@@ -102,7 +102,8 @@ func setup() (*env, error) {
 	if err := os.Chmod(work, 0o755); err != nil {
 		return s, err
 	}
-	if err := run(root, "go", "build", "-o", s.bin, "./cmd/hac"); err != nil {
+	// -tags e2e: HAC_TEST_PLATFORMS may narrow the base-image platforms (no QEMU here)
+	if err := run(root, "go", "build", "-tags", "e2e", "-o", s.bin, "./cmd/hac"); err != nil {
 		return s, err
 	}
 	if err := os.CopyFS(s.repo, os.DirFS(filepath.Join(root, "e2e", "testdata", "repo"))); err != nil {

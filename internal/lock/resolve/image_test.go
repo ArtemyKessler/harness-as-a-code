@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
@@ -81,4 +82,17 @@ func mustHost(t *testing.T, raw string) string {
 		t.Fatal(err)
 	}
 	return u.Host
+}
+
+func TestImageInfoDenied(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"errors":[{"code":"DENIED","message":"requested access to the resource is denied"}]}`))
+	}))
+	defer srv.Close()
+	_, err := ImageInfo()(mustHost(t, srv.URL) + "/acme/base:ctx-aa")
+	if !errors.Is(err, lock.ErrImageNoAccess) {
+		t.Fatalf("err %v", err)
+	}
 }
